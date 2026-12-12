@@ -5,6 +5,58 @@ export const quote = (name: string, dbType: string): string => {
   return `\`${name.replace(/`/g, "``")}\``;
 };
 
+export const LIKE_ESCAPE_CHAR = "!";
+
+/**
+ * Escapes LIKE/ILIKE wildcard characters (`%`, `_`) and the escape character (`!`)
+ * so filter input is matched literally when paired with `ESCAPE '!'`.
+ * Using `!` instead of `\` avoids backslash-escaping issues across MySQL SQL modes
+ * and PostgreSQL `standard_conforming_strings`.
+ */
+export const escapeLikePattern = (value: string): string => {
+  return value.replace(/[!%_]/g, (ch) => `${LIKE_ESCAPE_CHAR}${ch}`);
+};
+
+export interface FilterWhereClause {
+  whereClause: string;
+  params: string[];
+}
+
+/**
+ * Builds a parameterized WHERE clause for column filters using bound parameters
+ * and escaped LIKE/ILIKE wildcards (#22).
+ */
+export const buildFilterWhereClause = (
+  filters: Record<string, string>,
+  dbType: string
+): FilterWhereClause => {
+  const clauses: string[] = [];
+  const params: string[] = [];
+
+  for (const [col, val] of Object.entries(filters)) {
+    if (!val.trim()) continue;
+
+    const quotedCol = quote(col, dbType);
+    params.push(`%${escapeLikePattern(val)}%`);
+
+    if (dbType === "postgres") {
+      clauses.push(
+        `CAST(${quotedCol} AS TEXT) ILIKE $${params.length} ESCAPE '${LIKE_ESCAPE_CHAR}'`
+      );
+    } else {
+      // mysql / sqlite
+      clauses.push(
+        `CAST(${quotedCol} AS CHAR) LIKE ? ESCAPE '${LIKE_ESCAPE_CHAR}'`
+      );
+    }
+  }
+
+  return {
+    whereClause: clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "",
+    params,
+  };
+};
+
 export const getColumnCastType = (dbType: string): string => {
   // In PostgreSQL, CHAR means char(1) which truncates numbers/strings to 1 char.
   // Use TEXT for PostgreSQL (#15).

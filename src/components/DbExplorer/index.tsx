@@ -5,6 +5,7 @@ import { DbConnection } from "../../types/connection";
 import {
   getConnectionUri,
   quote,
+  buildFilterWhereClause,
   buildDeleteRowQuery,
   buildUpdateRowQuery,
   buildColumnProjection,
@@ -164,7 +165,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
   const fetchPrimaryKeys = async (tableName: string, db: Database) => {
     try {
       if (connection.db_type === "sqlite") {
-        const pragma = await db.select<any[]>(`PRAGMA table_info(\`${tableName}\`)`);
+        const pragma = await db.select<any[]>(`PRAGMA table_info(${quote(tableName, "sqlite")})`);
         return pragma.filter(col => col.pk > 0).map(col => col.name);
       } else if (connection.db_type === "postgres") {
         // Query information_schema matching exact table name (preserves mixed-case names like "Users")
@@ -217,7 +218,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
   const fetchColumnMetadata = async (tableName: string, db: Database): Promise<{ name: string; type: string }[]> => {
     try {
       if (connection.db_type === "sqlite") {
-        const pragma = await db.select<any[]>(`PRAGMA table_info(\`${tableName}\`)`);
+        const pragma = await db.select<any[]>(`PRAGMA table_info(${quote(tableName, "sqlite")})`);
         return pragma.map(p => ({
           name: p.name,
           type: String(p.type).toLowerCase()
@@ -274,33 +275,20 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       const sortDir = overrideSortDir !== undefined ? overrideSortDir : sortDirection;
       
       const runFetch = async (activeDbInstance: Database) => {
-        // Build WHERE clause
-        const whereClauses: string[] = [];
-        Object.entries(filters).forEach(([col, val]) => {
-          if (val.trim()) {
-            const quotedCol = quote(col, connection.db_type);
-            const safeVal = val.replace(/'/g, "''");
-            if (connection.db_type === "postgres") {
-              whereClauses.push(`CAST(${quotedCol} AS TEXT) ILIKE '%${safeVal}%'`);
-            } else {
-              // mysql/sqlite
-              whereClauses.push(`CAST(${quotedCol} AS CHAR) LIKE '%${safeVal}%'`);
-            }
-          }
-        });
-        const whereString = whereClauses.length > 0 ? " WHERE " + whereClauses.join(" AND ") : "";
+        // Build parameterized WHERE clause (#22)
+        const { whereClause: whereString, params: whereParams } = buildFilterWhereClause(
+          filters,
+          connection.db_type
+        );
 
         // Build ORDER BY clause
         const orderString = sortCol ? ` ORDER BY ${quote(sortCol, connection.db_type)} ${sortDir || "ASC"}` : "";
 
+        const quotedTable = quote(tableName, connection.db_type);
+
         // 1. Fetch total rows count
-        let countQuery = "";
-        if (connection.db_type === "postgres") {
-          countQuery = `SELECT COUNT(*) AS count FROM "${tableName}"${whereString}`;
-        } else {
-          countQuery = `SELECT COUNT(*) AS count FROM \`${tableName}\`${whereString}`;
-        }
-        const countResult = await activeDbInstance.select<{ count: any }[]>(countQuery);
+        const countQuery = `SELECT COUNT(*) AS count FROM ${quotedTable}${whereString}`;
+        const countResult = await activeDbInstance.select<{ count: any }[]>(countQuery, whereParams);
         if (guard.isStale()) return;
         const total = Number(countResult[0]?.count || 0);
         setTotalRows(total);
@@ -324,14 +312,9 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
         const selectFields = projections.length > 0 ? projections.join(", ") : "*";
 
         // 4. Fetch rows
-        let dataQuery = "";
         const offset = (targetPage - 1) * pageSize;
-        if (connection.db_type === "postgres") {
-          dataQuery = `SELECT ${selectFields} FROM "${tableName}"${whereString}${orderString} LIMIT ${pageSize} OFFSET ${offset}`;
-        } else {
-          dataQuery = `SELECT ${selectFields} FROM \`${tableName}\`${whereString}${orderString} LIMIT ${pageSize} OFFSET ${offset}`;
-        }
-        const data = await activeDbInstance.select<any[]>(dataQuery);
+        const dataQuery = `SELECT ${selectFields} FROM ${quotedTable}${whereString}${orderString} LIMIT ${pageSize} OFFSET ${offset}`;
+        const data = await activeDbInstance.select<any[]>(dataQuery, whereParams);
         if (guard.isStale()) return;
         setRows(data);
         setPage(targetPage);
@@ -980,14 +963,10 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       let db = await getOrLoadDb();
       
       const runCreate = async (activeDbInstance: Database) => {
-        let createQuery = "";
-        if (connection.db_type === "mysql") {
-          createQuery = `CREATE DATABASE \`${newDbName}\``;
-        } else if (connection.db_type === "postgres") {
-          createQuery = `CREATE DATABASE "${newDbName}"`;
-        } else {
+        if (connection.db_type !== "mysql" && connection.db_type !== "postgres") {
           return;
         }
+        const createQuery = `CREATE DATABASE ${quote(newDbName, connection.db_type)}`;
         await activeDbInstance.execute(createQuery);
       };
 

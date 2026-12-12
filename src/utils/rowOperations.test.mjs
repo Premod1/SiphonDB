@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   quote,
+  escapeLikePattern,
+  buildFilterWhereClause,
   buildDeleteRowQuery,
   buildUpdateRowQuery,
   buildColumnProjection,
@@ -11,9 +13,81 @@ import {
 test("quote properly escapes identifiers for PostgreSQL, MySQL, and SQLite", () => {
   assert.equal(quote("Users", "postgres"), '"Users"');
   assert.equal(quote('user"table', "postgres"), '"user""table"');
+  assert.equal(quote('a""b', "postgres"), '"a""""b"');
   assert.equal(quote("users", "mysql"), "`users`");
   assert.equal(quote("user`table", "mysql"), "`user``table`");
   assert.equal(quote("users", "sqlite"), "`users`");
+  assert.equal(quote("user`table", "sqlite"), "`user``table`");
+});
+
+test("escapeLikePattern escapes %, _, and ! while preserving backslashes and quotes (#22)", () => {
+  assert.equal(escapeLikePattern("plain"), "plain");
+  assert.equal(escapeLikePattern("50% off"), "50!% off");
+  assert.equal(escapeLikePattern("first_name"), "first!_name");
+  assert.equal(escapeLikePattern("hello!"), "hello!!");
+  assert.equal(escapeLikePattern("100%_!test"), "100!%!_!!test");
+  assert.equal(escapeLikePattern("C:\\Users\\O'Reilly"), "C:\\Users\\O'Reilly");
+});
+
+test("buildFilterWhereClause returns empty clause and params when no active filters exist (#22)", () => {
+  assert.deepEqual(buildFilterWhereClause({}, "postgres"), {
+    whereClause: "",
+    params: [],
+  });
+  assert.deepEqual(buildFilterWhereClause({ name: "", notes: "   " }, "mysql"), {
+    whereClause: "",
+    params: [],
+  });
+});
+
+test("buildFilterWhereClause uses $N bound params, ILIKE, and ESCAPE '!' for PostgreSQL (#22)", () => {
+  const result = buildFilterWhereClause(
+    {
+      name: "50% off",
+      path: "C:\\Users\\a_b",
+      ignored: "   ",
+      'col"quote': "O'Reilly! ' OR 1=1 --",
+    },
+    "postgres"
+  );
+
+  assert.equal(
+    result.whereClause,
+    ` WHERE CAST("name" AS TEXT) ILIKE $1 ESCAPE '!' AND CAST("path" AS TEXT) ILIKE $2 ESCAPE '!' AND CAST("col""quote" AS TEXT) ILIKE $3 ESCAPE '!'`
+  );
+  assert.deepEqual(result.params, [
+    "%50!% off%",
+    "%C:\\Users\\a!_b%",
+    "%O'Reilly!! ' OR 1=1 --%",
+  ]);
+});
+
+test("buildFilterWhereClause uses ? bound params, LIKE, and ESCAPE '!' for MySQL and SQLite (#22)", () => {
+  const mysqlResult = buildFilterWhereClause(
+    {
+      path: "foo\\bar\\'",
+      rate: "100%_!",
+      "col`tick": "test",
+    },
+    "mysql"
+  );
+
+  assert.equal(
+    mysqlResult.whereClause,
+    " WHERE CAST(`path` AS CHAR) LIKE ? ESCAPE '!' AND CAST(`rate` AS CHAR) LIKE ? ESCAPE '!' AND CAST(`col``tick` AS CHAR) LIKE ? ESCAPE '!'"
+  );
+  assert.deepEqual(mysqlResult.params, [
+    "%foo\\bar\\'%",
+    "%100!%!_!!%",
+    "%test%",
+  ]);
+
+  const sqliteResult = buildFilterWhereClause({ title: "a_b%c" }, "sqlite");
+  assert.equal(
+    sqliteResult.whereClause,
+    " WHERE CAST(`title` AS CHAR) LIKE ? ESCAPE '!'"
+  );
+  assert.deepEqual(sqliteResult.params, ["%a!_b!%c%"]);
 });
 
 test("buildDeleteRowQuery generates standard DELETE when table has primary key", () => {
