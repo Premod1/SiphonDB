@@ -3,11 +3,15 @@ import { DbConnection } from "../types/connection";
 export { resolveNativeDumpDatabaseName } from "./resolveNativeDumpDatabaseName";
 export {
   quote,
+  LIKE_ESCAPE_CHAR,
+  escapeLikePattern,
+  buildFilterWhereClause,
   buildDeleteRowQuery,
   buildUpdateRowQuery,
   buildColumnProjection,
   getColumnCastType,
 } from "./rowOperations";
+export type { FilterWhereClause } from "./rowOperations";
 export {
   isConnectionError,
   isSelectQuery,

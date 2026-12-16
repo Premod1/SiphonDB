@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, MouseEvent } from "react";
 import Database from "@tauri-apps/plugin-sql";
 import { DbConnection } from "../../types/connection";
+import { quote } from "../../utils/db";
 import { 
   ZoomIn, 
   ZoomOut, 
@@ -137,7 +138,7 @@ export default function ErdTab({
               to_column: string;
             }[] = [];
             try {
-              const colInfo = await activeDb.select<any[]>(`PRAGMA table_info(\`${table}\`)`);
+              const colInfo = await activeDb.select<any[]>(`PRAGMA table_info(${quote(table, "sqlite")})`);
               colInfo.forEach((p) => {
                 cols.push({
                   table_name: table,
@@ -149,7 +150,7 @@ export default function ErdTab({
                 }
               });
 
-              const fkInfo = await activeDb.select<any[]>(`PRAGMA foreign_key_list(\`${table}\`)`);
+              const fkInfo = await activeDb.select<any[]>(`PRAGMA foreign_key_list(${quote(table, "sqlite")})`);
               fkInfo.forEach((f) => {
                 if (f.table && f.from && f.to) {
                   fks.push({

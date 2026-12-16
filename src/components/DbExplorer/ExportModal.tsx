@@ -97,7 +97,7 @@ export default function ExportModal({
   const fetchColumnMetadata = async (db: Database, tableName: string): Promise<{ name: string; type: string }[]> => {
     try {
       if (connection.db_type === "sqlite") {
-        const pragma = await db.select<any[]>(`PRAGMA table_info(\`${tableName}\`)`);
+        const pragma = await db.select<any[]>(`PRAGMA table_info(${quote(tableName, "sqlite")})`);
         return pragma.map(p => ({
           name: p.name,
           type: String(p.type).toLowerCase()
@@ -146,7 +146,7 @@ export default function ExportModal({
     if (cols.length === 0) return `/* Could not fetch columns for ${tableName} */`;
     
     const fields = cols.map(c => {
-      let line = `  "${c.column_name}" ${c.data_type.toUpperCase()}`;
+      let line = `  ${quote(c.column_name, "postgres")} ${c.data_type.toUpperCase()}`;
       if (c.is_nullable === 'NO') {
         line += " NOT NULL";
       }
@@ -155,7 +155,7 @@ export default function ExportModal({
       }
       return line;
     });
-    return `CREATE TABLE "${tableName}" (\n${fields.join(",\n")}\n);`;
+    return `CREATE TABLE ${quote(tableName, "postgres")} (\n${fields.join(",\n")}\n);`;
   };
 
   const handleExport = async () => {
@@ -248,7 +248,7 @@ export default function ExportModal({
                 tableSql += `${res[0].sql};\n\n`;
               }
             } else if (connection.db_type === "mysql") {
-              const res = await db.select<any[]>(`SHOW CREATE TABLE \`${tableName}\``);
+              const res = await db.select<any[]>(`SHOW CREATE TABLE ${quote(tableName, "mysql")}`);
               const createTableVal = res[0]?.["Create Table"] || res[0]?.["create table"];
               if (createTableVal) {
                 tableSql += `${createTableVal};\n\n`;
@@ -265,12 +265,8 @@ export default function ExportModal({
           // Include data
           if (includeData) {
             // Get total rows
-            let countQuery = "";
-            if (connection.db_type === "postgres") {
-              countQuery = `SELECT COUNT(*) AS count FROM "${tableName}"`;
-            } else {
-              countQuery = `SELECT COUNT(*) AS count FROM \`${tableName}\``;
-            }
+            const quotedTable = quote(tableName, connection.db_type);
+            const countQuery = `SELECT COUNT(*) AS count FROM ${quotedTable}`;
             const countResult = await db.select<{ count: any }[]>(countQuery);
             const totalRows = Number(countResult[0]?.count || 0);
 
@@ -293,12 +289,7 @@ export default function ExportModal({
                   `Processing Table ${i + 1}/${tableList.length}: ${tableName} (data ${offset}/${totalRows} rows)...`
                 );
 
-                let dataQuery = "";
-                if (connection.db_type === "postgres") {
-                  dataQuery = `SELECT ${selectFields} FROM "${tableName}" LIMIT ${batchSize} OFFSET ${offset}`;
-                } else {
-                  dataQuery = `SELECT ${selectFields} FROM \`${tableName}\` LIMIT ${batchSize} OFFSET ${offset}`;
-                }
+                const dataQuery = `SELECT ${selectFields} FROM ${quotedTable} LIMIT ${batchSize} OFFSET ${offset}`;
 
                 const batchRows = await db.select<any[]>(dataQuery);
                 if (batchRows.length === 0) break;
@@ -333,12 +324,8 @@ export default function ExportModal({
           await invoke("save_file", { path: fileTarget, contents: header });
 
           // Get total rows
-          let countQuery = "";
-          if (connection.db_type === "postgres") {
-            countQuery = `SELECT COUNT(*) AS count FROM "${tableName}"`;
-          } else {
-            countQuery = `SELECT COUNT(*) AS count FROM \`${tableName}\``;
-          }
+          const quotedTable = quote(tableName, connection.db_type);
+          const countQuery = `SELECT COUNT(*) AS count FROM ${quotedTable}`;
           const countResult = await db.select<{ count: any }[]>(countQuery);
           const totalRows = Number(countResult[0]?.count || 0);
 
@@ -356,12 +343,7 @@ export default function ExportModal({
                 `Processing Table ${i + 1}/${tableList.length}: ${tableName} (${offset}/${totalRows} rows)...`
               );
 
-              let dataQuery = "";
-              if (connection.db_type === "postgres") {
-                dataQuery = `SELECT ${selectFields} FROM "${tableName}" LIMIT ${batchSize} OFFSET ${offset}`;
-              } else {
-                dataQuery = `SELECT ${selectFields} FROM \`${tableName}\` LIMIT ${batchSize} OFFSET ${offset}`;
-              }
+              const dataQuery = `SELECT ${selectFields} FROM ${quotedTable} LIMIT ${batchSize} OFFSET ${offset}`;
 
               const batchRows = await db.select<any[]>(dataQuery);
               if (batchRows.length === 0) break;
@@ -389,12 +371,8 @@ export default function ExportModal({
           const colMeta = await fetchColumnMetadata(db, tableName);
           
           // Get total rows
-          let countQuery = "";
-          if (connection.db_type === "postgres") {
-            countQuery = `SELECT COUNT(*) AS count FROM "${tableName}"`;
-          } else {
-            countQuery = `SELECT COUNT(*) AS count FROM \`${tableName}\``;
-          }
+          const quotedTable = quote(tableName, connection.db_type);
+          const countQuery = `SELECT COUNT(*) AS count FROM ${quotedTable}`;
           const countResult = await db.select<{ count: any }[]>(countQuery);
           const totalRows = Number(countResult[0]?.count || 0);
 
@@ -411,12 +389,7 @@ export default function ExportModal({
                 `Processing Table ${i + 1}/${tableList.length}: ${tableName} (${offset}/${totalRows} rows)...`
               );
 
-              let dataQuery = "";
-              if (connection.db_type === "postgres") {
-                dataQuery = `SELECT ${selectFields} FROM "${tableName}" LIMIT ${batchSize} OFFSET ${offset}`;
-              } else {
-                dataQuery = `SELECT ${selectFields} FROM \`${tableName}\` LIMIT ${batchSize} OFFSET ${offset}`;
-              }
+              const dataQuery = `SELECT ${selectFields} FROM ${quotedTable} LIMIT ${batchSize} OFFSET ${offset}`;
 
               const batchRows = await db.select<any[]>(dataQuery);
               if (batchRows.length === 0) break;
