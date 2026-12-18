@@ -110,6 +110,78 @@ export const buildDeleteRowQuery = (
   }
 };
 
+export interface InsertRowPayload {
+  activeCols: string[];
+  placeholders: string[];
+  params: string[];
+}
+
+/**
+ * Builds INSERT columns, placeholders, and bound string parameters from row editor state.
+ * Preserves numeric strings (e.g. "00123", >2^53 IDs) as strings without Number() coercion (#19).
+ */
+export const buildInsertRowPayload = (
+  columns: string[],
+  rowEditorData: Record<string, string>,
+  rowEditorNulls: Record<string, boolean>,
+  dbType: string
+): InsertRowPayload => {
+  const activeCols: string[] = [];
+  const placeholders: string[] = [];
+  const params: string[] = [];
+
+  columns.forEach((col) => {
+    const isNull = rowEditorNulls[col];
+    const val = rowEditorData[col];
+
+    if (isNull) {
+      activeCols.push(quote(col, dbType));
+      placeholders.push("NULL");
+    } else if (val !== undefined && val !== "") {
+      activeCols.push(quote(col, dbType));
+      const placeholder = dbType === "postgres" ? `$${params.length + 1}` : "?";
+      placeholders.push(placeholder);
+      params.push(val);
+    }
+  });
+
+  return { activeCols, placeholders, params };
+};
+
+export interface UpdateRowSetPayload {
+  setStatements: string[];
+  params: string[];
+}
+
+/**
+ * Builds UPDATE SET clauses and bound string parameters from row editor state.
+ * Preserves numeric strings without Number() coercion and treats "" as a real value (#19).
+ */
+export const buildUpdateRowSetPayload = (
+  columns: string[],
+  rowEditorData: Record<string, string>,
+  rowEditorNulls: Record<string, boolean>,
+  dbType: string
+): UpdateRowSetPayload => {
+  const setStatements: string[] = [];
+  const params: string[] = [];
+
+  columns.forEach((col) => {
+    const isNull = rowEditorNulls[col];
+    const val = rowEditorData[col];
+
+    if (isNull) {
+      setStatements.push(`${quote(col, dbType)} = NULL`);
+    } else if (val !== undefined) {
+      const placeholder = dbType === "postgres" ? `$${params.length + 1}` : "?";
+      setStatements.push(`${quote(col, dbType)} = ${placeholder}`);
+      params.push(val);
+    }
+  });
+
+  return { setStatements, params };
+};
+
 export const buildUpdateRowQuery = (
   tableName: string,
   dbType: string,

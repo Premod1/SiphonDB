@@ -8,6 +8,8 @@ import {
   buildFilterWhereClause,
   buildDeleteRowQuery,
   buildUpdateRowQuery,
+  buildInsertRowPayload,
+  buildUpdateRowSetPayload,
   buildColumnProjection,
   isConnectionError,
   isSelectQuery,
@@ -889,32 +891,13 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       let db = await getOrLoadDb();
 
       const runSave = async (activeDbInstance: Database) => {
-        const params: any[] = [];
-
         if (rowEditorMode === "insert") {
-          const activeCols: string[] = [];
-          const placeholders: string[] = [];
-
-          columns.forEach((col) => {
-            const isNull = rowEditorNulls[col];
-            const val = rowEditorData[col];
-            const hasValue = val !== undefined && val !== "";
-
-            if (isNull) {
-              activeCols.push(quote(col, connection.db_type));
-              placeholders.push("NULL");
-            } else if (hasValue) {
-              activeCols.push(quote(col, connection.db_type));
-              const placeholder = connection.db_type === "postgres" ? `$${params.length + 1}` : "?";
-              placeholders.push(placeholder);
-              
-              let finalVal: any = val;
-              if (!isNaN(Number(finalVal)) && String(finalVal).trim() !== "") {
-                finalVal = Number(finalVal);
-              }
-              params.push(finalVal);
-            }
-          });
+          const { activeCols, placeholders, params } = buildInsertRowPayload(
+            columns,
+            rowEditorData,
+            rowEditorNulls,
+            connection.db_type
+          );
 
           if (activeCols.length === 0) {
             throw new Error("Cannot insert empty row. Please provide at least one value.");
@@ -928,26 +911,12 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
           const originalRow = rows[index];
           const keys = primaryKeys.length > 0 ? primaryKeys : Object.keys(originalRow);
           
-          const updateParams: any[] = [];
-          const setStatements: string[] = [];
-
-          columns.forEach((col) => {
-            const isNull = rowEditorNulls[col];
-            const val = rowEditorData[col];
-            
-            if (isNull) {
-              setStatements.push(`${quote(col, connection.db_type)} = NULL`);
-            } else if (val !== undefined && val !== "") {
-              const placeholder = connection.db_type === "postgres" ? `$${updateParams.length + 1}` : "?";
-              setStatements.push(`${quote(col, connection.db_type)} = ${placeholder}`);
-              
-              let finalVal: any = val;
-              if (!isNaN(Number(finalVal)) && String(finalVal).trim() !== "") {
-                finalVal = Number(finalVal);
-              }
-              updateParams.push(finalVal);
-            }
-          });
+          const { setStatements, params: updateParams } = buildUpdateRowSetPayload(
+            columns,
+            rowEditorData,
+            rowEditorNulls,
+            connection.db_type
+          );
 
           if (setStatements.length === 0) {
             return; // No changes
