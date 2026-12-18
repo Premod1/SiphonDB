@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, MouseEvent } from "react";
+import { memo, useState, useEffect, useRef, MouseEvent } from "react";
 import Database from "@tauri-apps/plugin-sql";
 import { DbConnection } from "../../types/connection";
 import { quote, isConnectionError } from "../../utils/db";
@@ -42,7 +42,7 @@ interface RelationInfo {
   toColumn: string;
 }
 
-export default function ErdTab({
+const ErdTab = memo(function ErdTab({
   connection,
   activeDbName,
   getOrLoadDb,
@@ -664,4 +664,6 @@ export default function ErdTab({
       </div>
     </div>
   );
-}
+});
+
+export default ErdTab;

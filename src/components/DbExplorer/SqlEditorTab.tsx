@@ -1,9 +1,17 @@
-import { useState } from "react";
+import { memo, useMemo, useState, useCallback } from "react";
 import { Terminal, Play, AlertCircle, Table, History, Bookmark, Trash2, X, BookmarkPlus } from "lucide-react";
 import CodeMirror from "@uiw/react-codemirror";
 import { sql } from "@codemirror/lang-sql";
 import { HistoryItem, SavedQueryItem } from "../../hooks/useQueryManager";
 import { parseTimestamp } from "../../utils/time";
+
+const EDITOR_BASIC_SETUP = {
+  lineNumbers: true,
+  foldGutter: false,
+  dropCursor: true,
+  allowMultipleSelections: false,
+  indentOnInput: true,
+} as const;
 
 interface SqlEditorTabProps {
   sqlQuery: string;
@@ -22,7 +30,7 @@ interface SqlEditorTabProps {
   deleteSavedQueryItem: (id: number) => Promise<void>;
 }
 
-export default function SqlEditorTab({
+const SqlEditorTab = memo(function SqlEditorTab({
   sqlQuery,
   setSqlQuery,
   isQueryRunning,
@@ -41,6 +49,13 @@ export default function SqlEditorTab({
   const [activeTab, setActiveTab] = useState<"history" | "saved">("history");
   const [isSaving, setIsSaving] = useState(false);
   const [newQueryName, setNewQueryName] = useState("");
+
+  // Memoize CodeMirror extensions so CodeMirror does not reconfigure on every keystroke (#9)
+  const editorExtensions = useMemo(() => [sql({ schema: schemaInfo })], [schemaInfo]);
+
+  const handleEditorChange = useCallback((value: string) => {
+    setSqlQuery(value);
+  }, [setSqlQuery]);
 
   const handleSaveClick = async () => {
     if (!newQueryName.trim() || !sqlQuery.trim()) return;
@@ -237,17 +252,11 @@ export default function SqlEditorTab({
               value={sqlQuery}
               height="100%"
               theme="dark"
-              extensions={[sql({ schema: schemaInfo })]}
-              onChange={(value) => setSqlQuery(value)}
+              extensions={editorExtensions}
+              onChange={handleEditorChange}
               placeholder="SELECT * FROM table_name LIMIT 10;"
               className="w-full h-full focus:outline-none"
-              basicSetup={{
-                lineNumbers: true,
-                foldGutter: false,
-                dropCursor: true,
-                allowMultipleSelections: false,
-                indentOnInput: true,
-              }}
+              basicSetup={EDITOR_BASIC_SETUP}
             />
           </div>
         </div>
@@ -321,4 +330,6 @@ export default function SqlEditorTab({
       </div>
     </div>
   );
-}
+});
+
+export default SqlEditorTab;

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { RefreshCw, Database as DbIcon, Table, Key } from "lucide-react";
 
 interface DataGridProps {
@@ -37,7 +38,7 @@ interface DataGridProps {
   handleClearFilters: () => void;
 }
 
-export default function DataGrid({
+const DataGrid = memo(function DataGrid({
   selectedTable,
   columns,
   rows,
@@ -314,4 +315,6 @@ export default function DataGrid({
       )}
     </div>
   );
-}
+});
+
+export default DataGrid;

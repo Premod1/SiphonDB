@@ -78,6 +78,8 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
   
   // Custom Query
   const [sqlQuery, setSqlQuery] = useState("");
+  const sqlQueryRef = useRef(sqlQuery);
+  sqlQueryRef.current = sqlQuery;
   const [queryResult, setQueryResult] = useState<any[] | null>(null);
   const [queryColumns, setQueryColumns] = useState<string[]>([]);
   const [schemaInfo, setSchemaInfo] = useState<Record<string, string[]>>({});
@@ -634,15 +636,15 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
   }, [page]);
 
   // Handle page change
-  const handlePageChange = (targetPage: number) => {
+  const handlePageChange = useCallback((targetPage: number) => {
     const maxPage = Math.ceil(totalRows / pageSize) || 1;
     if (targetPage < 1 || targetPage > maxPage) return;
     filterDebouncerRef.current.cancel();
     setSelectedRowIndexes(new Set());
     fetchTableData(selectedTable!, targetPage);
-  };
+  }, [totalRows, pageSize, fetchTableData, selectedTable]);
 
-  const handlePageInputSubmit = () => {
+  const handlePageInputSubmit = useCallback(() => {
     const val = Number(pageInputVal);
     const maxPage = Math.ceil(totalRows / pageSize) || 1;
     if (!isNaN(val) && val >= 1 && val <= maxPage) {
@@ -650,10 +652,10 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
     } else {
       setPageInputVal(String(page)); // Reset
     }
-  };
+  }, [pageInputVal, totalRows, pageSize, handlePageChange, page]);
 
   // Sort Handler
-  const handleSort = (columnName: string) => {
+  const handleSort = useCallback((columnName: string) => {
     let nextDir: "ASC" | "DESC" | null = "ASC";
     if (sortColumn === columnName) {
       if (sortDirection === "ASC") {
@@ -677,10 +679,10 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       nextDir ? columnName : null,
       nextDir
     );
-  };
+  }, [sortColumn, sortDirection, fetchTableData, selectedTable, columnFilters]);
 
   // Filter Change Handler
-  const handleFilterChange = (columnName: string, value: string) => {
+  const handleFilterChange = useCallback((columnName: string, value: string) => {
     const nextFilters = { ...columnFilters };
     if (value.trim()) {
       nextFilters[columnName] = value;
@@ -705,10 +707,10 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
         sortDirection
       );
     });
-  };
+  }, [columnFilters, selectedTable, fetchTableData, sortColumn, sortDirection]);
 
   // Clear Filters Handler
-  const handleClearFilters = () => {
+  const handleClearFilters = useCallback(() => {
     filterDebouncerRef.current.cancel();
     setColumnFilters({});
     setPage(1);
@@ -722,10 +724,10 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       sortColumn,
       sortDirection
     );
-  };
+  }, [fetchTableData, selectedTable, sortColumn, sortDirection]);
 
   // Checkbox Selection Helpers
-  const handleToggleRowSelect = (index: number) => {
+  const handleToggleRowSelect = useCallback((index: number) => {
     setSelectedRowIndexes((prev) => {
       const next = new Set(prev);
       if (next.has(index)) {
@@ -735,9 +737,9 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       }
       return next;
     });
-  };
+  }, []);
 
-  const handleToggleSelectAll = () => {
+  const handleToggleSelectAll = useCallback(() => {
     setSelectedRowIndexes((prev) => {
       const next = new Set<number>();
       if (prev.size < rows.length) {
@@ -745,10 +747,10 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       }
       return next;
     });
-  };
+  }, [rows]);
 
   // Click Handlers for Row Actions
-  const handleInsertRowClick = () => {
+  const handleInsertRowClick = useCallback(() => {
     setRowEditorMode("insert");
     const initialData: Record<string, string> = {};
     const initialNulls: Record<string, boolean> = {};
@@ -759,15 +761,9 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
     setRowEditorData(initialData);
     setRowEditorNulls(initialNulls);
     setIsRowEditorOpen(true);
-  };
+  }, [columns]);
 
-  const handleEditRowClick = () => {
-    if (selectedRowIndexes.size !== 1) return;
-    const index = Array.from(selectedRowIndexes)[0];
-    handleEditRowClickExplicit(index);
-  };
-
-  const handleEditRowClickExplicit = (index: number) => {
+  const handleEditRowClickExplicit = useCallback((index: number) => {
     setRowEditorMode("edit");
     const row = rows[index];
     const initialData: Record<string, string> = {};
@@ -785,9 +781,15 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
     setRowEditorData(initialData);
     setRowEditorNulls(initialNulls);
     setIsRowEditorOpen(true);
-  };
+  }, [rows, columns]);
 
-  const handleDuplicateRowClick = () => {
+  const handleEditRowClick = useCallback(() => {
+    if (selectedRowIndexes.size !== 1) return;
+    const index = Array.from(selectedRowIndexes)[0];
+    handleEditRowClickExplicit(index);
+  }, [selectedRowIndexes, handleEditRowClickExplicit]);
+
+  const handleDuplicateRowClick = useCallback(() => {
     if (selectedRowIndexes.size !== 1) return;
     const index = Array.from(selectedRowIndexes)[0];
     setRowEditorMode("insert"); // Duplication is inserting a new row!
@@ -807,7 +809,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
     setRowEditorData(initialData);
     setRowEditorNulls(initialNulls);
     setIsRowEditorOpen(true);
-  };
+  }, [selectedRowIndexes, rows, columns]);
 
   const handleDeleteRow = async () => {
     if (!selectedTable || selectedRowIndexes.size === 0) return;
@@ -1004,7 +1006,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
   };
 
   // Create database handler
-  const handleCreateDatabase = async () => {
+  const handleCreateDatabase = useCallback(async () => {
     // Prompt before the connecting overlay so the dialog isn't covered (#29).
     const newDbName = prompt("Enter name for the new database:");
     if (!newDbName || !newDbName.trim()) {
@@ -1044,11 +1046,12 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       setError(`Failed to create database: ` + errMsg);
       setIsConnecting(false);
     }
-  };
+  }, [connection.db_type, getOrLoadDb, connectToDatabase]);
 
-  // Execute Custom SQL Query
-  const handleRunQuery = async () => {
-    if (!sqlQuery.trim()) return;
+  // Execute Custom SQL Query (reads latest sqlQuery from ref so handler identity stays stable while typing #9)
+  const handleRunQuery = useCallback(async () => {
+    const currentSql = sqlQueryRef.current;
+    if (!currentSql.trim()) return;
     setIsQueryRunning(true);
     setQueryError(null);
     setQueryResult(null);
@@ -1056,22 +1059,22 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
 
     try {
       let db = await getOrLoadDb();
-      const shouldSelect = returnsRowsQuery(sqlQuery);
-      const canAutoRetry = isSelectQuery(sqlQuery);
+      const shouldSelect = returnsRowsQuery(currentSql);
+      const canAutoRetry = isSelectQuery(currentSql);
       
       const runQuery = async (activeDbInstance: Database) => {
         if (shouldSelect) {
-          const results = await activeDbInstance.select<any[]>(sqlQuery);
+          const results = await activeDbInstance.select<any[]>(currentSql);
           setQueryResult(results);
           if (results.length > 0) {
             setQueryColumns(Object.keys(results[0]));
           }
         } else {
-          const result = await activeDbInstance.execute(sqlQuery);
+          const result = await activeDbInstance.execute(currentSql);
           setQueryResult([{ message: "Query executed successfully", affectedRows: result.rowsAffected }]);
           setQueryColumns(["message", "affectedRows"]);
           
-          if (isTableDdlQuery(sqlQuery)) {
+          if (isTableDdlQuery(currentSql)) {
             connectToDatabase(activeDbName);
           }
         }
@@ -1079,13 +1082,13 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
 
       try {
         await runQuery(db);
-        await addHistoryItem(sqlQuery);
+        await addHistoryItem(currentSql);
       } catch (err) {
         if (canAutoRetry && isConnectionError(err)) {
           console.warn("Retrying user query due to connection error:", err);
           db = await getOrLoadDb(true);
           await runQuery(db);
-          await addHistoryItem(sqlQuery);
+          await addHistoryItem(currentSql);
         } else {
           throw err;
         }
@@ -1097,7 +1100,11 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
     } finally {
       setIsQueryRunning(false);
     }
-  };
+  }, [getOrLoadDb, connectToDatabase, activeDbName, addHistoryItem]);
+
+  const handleOpenExportModal = useCallback(() => setIsExportModalOpen(true), []);
+  const handleCloseExportModal = useCallback(() => setIsExportModalOpen(false), []);
+  const handleCloseRowEditor = useCallback(() => setIsRowEditorOpen(false), []);
 
   return (
     <div className="flex-1 flex overflow-hidden h-full">
@@ -1115,7 +1122,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
         setSelectedTable={setSelectedTable}
         connectToDatabase={connectToDatabase}
         handleCreateDatabase={handleCreateDatabase}
-        onExportClick={() => setIsExportModalOpen(true)}
+        onExportClick={handleOpenExportModal}
       />
 
       {/* Workspace Area */}
@@ -1259,7 +1266,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       {/* Row Editor Modal Dialog */}
       <RowEditorModal
         isOpen={isRowEditorOpen}
-        onClose={() => setIsRowEditorOpen(false)}
+        onClose={handleCloseRowEditor}
         rowEditorMode={rowEditorMode}
         selectedTable={selectedTable}
         columns={columns}
@@ -1274,7 +1281,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       {/* Export Database Modal Dialog */}
       <ExportModal
         isOpen={isExportModalOpen}
-        onClose={() => setIsExportModalOpen(false)}
+        onClose={handleCloseExportModal}
         connection={connection}
         tables={tables}
         activeDbName={activeDbName}
