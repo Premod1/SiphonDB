@@ -16,7 +16,14 @@ interface DataGridProps {
   handleEditRowClick: () => void;
   handleDuplicateRowClick: () => void;
   handleDeleteRow: () => void;
-  fetchTableData: (table: string, page: number) => void;
+  fetchTableData: (
+    table: string,
+    page: number,
+    overrideFilters?: Record<string, string>,
+    overrideSortCol?: string | null,
+    overrideSortDir?: "ASC" | "DESC" | null,
+    options?: { forceCount?: boolean; forceMeta?: boolean }
+  ) => void;
   handleToggleSelectAll: () => void;
   handleToggleRowSelect: (idx: number) => void;
   handleEditRowClickExplicit: (idx: number) => void;
@@ -117,7 +124,7 @@ export default function DataGrid({
             Previewing: <span className="font-semibold text-white">{selectedTable || "None"}</span>
           </span>
           <button
-            onClick={() => fetchTableData(selectedTable!, page)}
+            onClick={() => fetchTableData(selectedTable!, page, undefined, undefined, undefined, { forceCount: true, forceMeta: true })}
             disabled={isDataLoading || !selectedTable}
             className="p-1 rounded text-gray-500 hover:text-white hover:bg-white/5 transition-colors disabled:opacity-40 cursor-pointer"
             title="Refresh data"

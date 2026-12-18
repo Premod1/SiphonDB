@@ -21,8 +21,10 @@ import ExportModal from "./ExportModal";
 import { ShieldCheck, ChevronLeft, ChevronRight, AlertCircle, RefreshCw } from "lucide-react";
 import { useQueryManager } from "../../hooks/useQueryManager";
 import { createDebouncer, createLatestRequestTracker } from "../../utils/async";
+import { buildCountCacheKey, TableMetaCacheEntry } from "../../utils/tableCache";
 
 const FILTER_DEBOUNCE_MS = 300;
+const POSTGRES_REL_TUPLES_THRESHOLD = 100_000;
 
 interface DbExplorerProps {
   connection: DbConnection;
@@ -34,6 +36,8 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
   const sshLocalPortRef = useRef<number | null>(null);
   const fetchRequestTrackerRef = useRef(createLatestRequestTracker());
   const filterDebouncerRef = useRef(createDebouncer(FILTER_DEBOUNCE_MS));
+  const tableMetaCacheRef = useRef<Map<string, TableMetaCacheEntry>>(new Map());
+  const countCacheRef = useRef<{ key: string; total: number } | null>(null);
   
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
 
@@ -261,7 +265,8 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
     targetPage: number,
     overrideFilters?: Record<string, string>,
     overrideSortCol?: string | null,
-    overrideSortDir?: "ASC" | "DESC" | null
+    overrideSortDir?: "ASC" | "DESC" | null,
+    options?: { forceCount?: boolean; forceMeta?: boolean }
   ) => {
     const guard = fetchRequestTrackerRef.current.next();
     setIsDataLoading(true);
@@ -273,6 +278,8 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       const filters = overrideFilters !== undefined ? overrideFilters : columnFilters;
       const sortCol = overrideSortCol !== undefined ? overrideSortCol : sortColumn;
       const sortDir = overrideSortDir !== undefined ? overrideSortDir : sortDirection;
+      const forceCount = options?.forceCount ?? false;
+      const forceMeta = options?.forceMeta ?? false;
       
       const runFetch = async (activeDbInstance: Database) => {
         // Build parameterized WHERE clause (#22)
@@ -286,33 +293,75 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
 
         const quotedTable = quote(tableName, connection.db_type);
 
-        // 1. Fetch total rows count
-        const countQuery = `SELECT COUNT(*) AS count FROM ${quotedTable}${whereString}`;
-        const countResult = await activeDbInstance.select<{ count: any }[]>(countQuery, whereParams);
-        if (guard.isStale()) return;
-        const total = Number(countResult[0]?.count || 0);
+        // 1. Resolve PKs and column metadata from per-table cache (or fetch in parallel) (#8)
+        let meta = forceMeta ? undefined : tableMetaCacheRef.current.get(tableName);
+        if (!meta) {
+          const [pks, colMeta] = await Promise.all([
+            fetchPrimaryKeys(tableName, activeDbInstance),
+            fetchColumnMetadata(tableName, activeDbInstance),
+          ]);
+          if (guard.isStale()) return;
+          meta = { pks, colMeta };
+          tableMetaCacheRef.current.set(tableName, meta);
+        }
 
-        // 2. Fetch PK metadata
-        const pks = await fetchPrimaryKeys(tableName, activeDbInstance);
-        if (guard.isStale()) return;
-
-        // 3. Fetch column metadata for cast conversions
-        const colMeta = await fetchColumnMetadata(tableName, activeDbInstance);
-        if (guard.isStale()) return;
+        const { pks, colMeta } = meta;
         const columnNamesList = colMeta.map(c => c.name);
 
         // Build the select projections
         const projections = colMeta.map(col =>
           buildColumnProjection(col.name, col.type, connection.db_type)
         );
-
         const selectFields = projections.length > 0 ? projections.join(", ") : "*";
 
-        // 4. Fetch rows
+        // 2. Only re-run COUNT when table or filters changed (or explicitly forced) (#8)
+        const countKey = buildCountCacheKey(tableName, filters);
+        const needsCount = forceCount || countCacheRef.current?.key !== countKey;
+
+        const fetchRowCount = async (): Promise<number> => {
+          if (!needsCount && countCacheRef.current) {
+            return countCacheRef.current.total;
+          }
+
+          // For large unfiltered Postgres tables, avoid full seq-scan via pg_class.reltuples estimate
+          if (connection.db_type === "postgres" && whereString === "") {
+            try {
+              const estResult = await activeDbInstance.select<{ estimate: any }[]>(
+                `SELECT reltuples::bigint AS estimate
+                 FROM pg_class c
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE (n.nspname = 'public' OR n.nspname = CURRENT_SCHEMA())
+                   AND c.relname = $1
+                 LIMIT 1`,
+                [tableName]
+              );
+              const estimate = Number(estResult[0]?.estimate ?? -1);
+              if (Number.isFinite(estimate) && estimate >= POSTGRES_REL_TUPLES_THRESHOLD) {
+                return Math.round(estimate);
+              }
+            } catch {
+              // Fall back to exact COUNT(*)
+            }
+          }
+
+          const countQuery = `SELECT COUNT(*) AS count FROM ${quotedTable}${whereString}`;
+          const countResult = await activeDbInstance.select<{ count: any }[]>(countQuery, whereParams);
+          return Number(countResult[0]?.count || 0);
+        };
+
+        // 3. Run COUNT (if needed) and data query concurrently (#8)
         const offset = (targetPage - 1) * pageSize;
         const dataQuery = `SELECT ${selectFields} FROM ${quotedTable}${whereString}${orderString} LIMIT ${pageSize} OFFSET ${offset}`;
-        const data = await activeDbInstance.select<any[]>(dataQuery, whereParams);
+
+        const [total, data] = await Promise.all([
+          fetchRowCount(),
+          activeDbInstance.select<any[]>(dataQuery, whereParams),
+        ]);
         if (guard.isStale()) return;
+
+        if (needsCount) {
+          countCacheRef.current = { key: countKey, total };
+        }
 
         // Commit all table data state atomically only when this request is still latest (#17)
         setTotalRows(total);
@@ -351,6 +400,8 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
   const connectToDatabase = useCallback(async (targetDbName?: string) => {
     filterDebouncerRef.current.cancel();
     fetchRequestTrackerRef.current.invalidate();
+    tableMetaCacheRef.current.clear();
+    countCacheRef.current = null;
     setIsConnecting(true);
     setError(null);
     setSelectedTable(null);
@@ -816,7 +867,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
       }
 
       setSelectedRowIndexes(new Set());
-      await fetchTableData(selectedTable, page);
+      await fetchTableData(selectedTable, page, undefined, undefined, undefined, { forceCount: true });
     } catch (err: any) {
       console.error("Failed to delete row(s):", err);
       const errMsg = err?.message || String(err) || "Unknown deletion error";
@@ -941,7 +992,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
 
       setIsRowEditorOpen(false);
       setSelectedRowIndexes(new Set());
-      await fetchTableData(selectedTable, page);
+      await fetchTableData(selectedTable, page, undefined, undefined, undefined, { forceCount: true });
     } catch (err: any) {
       console.error("Failed to save row changes:", err);
       const errMsg = err?.message || String(err) || "Unknown save error";
