@@ -4,6 +4,7 @@ import { save, open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { DbConnection } from "../../types/connection";
 import { quote, resolveNativeDumpDatabaseName, buildColumnProjection } from "../../utils/db";
+import { buildExportBatchQuery, EXPORT_BATCH_SIZE } from "../../utils/exportPagination";
 import { X, Download, AlertCircle, CheckCircle2, RefreshCw, FileText, Database as DbIcon, ShieldCheck } from "lucide-react";
 
 interface ExportModalProps {
@@ -91,6 +92,103 @@ export default function ExportModal({
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
+  };
+
+  // Helper: Get Primary Keys for deterministic keyset pagination (#13, #24)
+  const fetchPrimaryKeys = async (db: Database, tableName: string): Promise<string[]> => {
+    try {
+      if (connection.db_type === "sqlite") {
+        const pragma = await db.select<any[]>(`PRAGMA table_info(${quote(tableName, "sqlite")})`);
+        return pragma
+          .filter((col) => col.pk > 0)
+          .sort((a, b) => a.pk - b.pk)
+          .map((col) => col.name);
+      } else if (connection.db_type === "postgres") {
+        const infoSchemaQuery = `
+          SELECT kcu.column_name AS name
+          FROM information_schema.table_constraints tc
+          JOIN information_schema.key_column_usage kcu
+            ON tc.constraint_name = kcu.constraint_name
+            AND tc.table_schema = kcu.table_schema
+            AND tc.table_name = kcu.table_name
+          WHERE tc.constraint_type = 'PRIMARY KEY'
+            AND tc.table_name = $1
+            AND (tc.table_schema = 'public' OR tc.table_schema = CURRENT_SCHEMA())
+          ORDER BY kcu.ordinal_position
+        `;
+        const results = await db.select<{ name: string }[]>(infoSchemaQuery, [tableName]);
+        if (results.length > 0) {
+          return results.map((r) => r.name);
+        }
+
+        const quotedTable = quote(tableName, "postgres");
+        const fallbackQuery = `
+          SELECT a.attname AS name
+          FROM pg_index i
+          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+          WHERE i.indrelid = to_regclass($1) AND i.indisprimary
+          ORDER BY array_position(i.indkey, a.attnum)
+        `;
+        const fallbackResults = await db.select<{ name: string }[]>(fallbackQuery, [quotedTable]);
+        return fallbackResults.map((r) => r.name);
+      } else {
+        const queryStr = `
+          SELECT CAST(COLUMN_NAME AS CHAR) AS name
+          FROM information_schema.KEY_COLUMN_USAGE
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME = ?
+            AND CONSTRAINT_NAME = 'PRIMARY'
+          ORDER BY ORDINAL_POSITION
+        `;
+        const results = await db.select<{ name: string }[]>(queryStr, [tableName]);
+        return results.map((r) => r.name);
+      }
+    } catch (e) {
+      console.error(`Failed to fetch primary keys for ${tableName}:`, e);
+      return [];
+    }
+  };
+
+  // Helper: Stream table rows in large deterministic keyset-paginated batches (#13, #24)
+  const forEachTableBatch = async (
+    db: Database,
+    tableName: string,
+    selectFields: string,
+    columnNames: string[],
+    onProgress: (exportedSoFar: number) => void,
+    onBatch: (batchRows: any[]) => Promise<void>
+  ) => {
+    const primaryKeys = await fetchPrimaryKeys(db, tableName);
+    let offset = 0;
+    let lastCursor: any[] | null = null;
+
+    while (true) {
+      onProgress(offset);
+
+      const { query, params, usedKeyset } = buildExportBatchQuery({
+        tableName,
+        selectFields,
+        dbType: connection.db_type,
+        primaryKeys,
+        allColumns: columnNames,
+        batchSize: EXPORT_BATCH_SIZE,
+        offset,
+        lastCursor,
+      });
+
+      const batchRows = await db.select<any[]>(query, params);
+      if (batchRows.length === 0) break;
+
+      await onBatch(batchRows);
+
+      offset += batchRows.length;
+      if (batchRows.length < EXPORT_BATCH_SIZE) break;
+
+      if (usedKeyset && primaryKeys.length > 0) {
+        const lastRow = batchRows[batchRows.length - 1];
+        lastCursor = primaryKeys.map((pk) => lastRow[pk]);
+      }
+    }
   };
 
   // Helper: Get Column Metadata
@@ -279,32 +377,27 @@ export default function ExportModal({
                 buildColumnProjection(col.name, col.type, connection.db_type)
               );
               const selectFields = projections.length > 0 ? projections.join(", ") : "*";
+              const quotedCols = columnNames.map(col => quote(col, connection.db_type)).join(", ");
 
-              // Paginate & Insert
-              let offset = 0;
-              const batchSize = 500;
-              
-              while (offset < totalRows) {
-                setProgressMsg(
-                  `Processing Table ${i + 1}/${tableList.length}: ${tableName} (data ${offset}/${totalRows} rows)...`
-                );
-
-                const dataQuery = `SELECT ${selectFields} FROM ${quotedTable} LIMIT ${batchSize} OFFSET ${offset}`;
-
-                const batchRows = await db.select<any[]>(dataQuery);
-                if (batchRows.length === 0) break;
-
-                let insertSql = "";
-                const quotedCols = columnNames.map(col => quote(col, connection.db_type)).join(", ");
-
-                batchRows.forEach((row) => {
-                  const values = columnNames.map((col) => formatSqlValue(row[col])).join(", ");
-                  insertSql += `INSERT INTO ${quote(tableName, connection.db_type)} (${quotedCols}) VALUES (${values});\n`;
-                });
-
-                await invoke("append_text_file", { path: filePathOrDir, content: insertSql });
-                offset += batchRows.length;
-              }
+              await forEachTableBatch(
+                db,
+                tableName,
+                selectFields,
+                columnNames,
+                (exported) => {
+                  setProgressMsg(
+                    `Processing Table ${i + 1}/${tableList.length}: ${tableName} (data ${exported}/${totalRows} rows)...`
+                  );
+                },
+                async (batchRows) => {
+                  let insertSql = "";
+                  batchRows.forEach((row) => {
+                    const values = columnNames.map((col) => formatSqlValue(row[col])).join(", ");
+                    insertSql += `INSERT INTO ${quotedTable} (${quotedCols}) VALUES (${values});\n`;
+                  });
+                  await invoke("append_text_file", { path: filePathOrDir, content: insertSql });
+                }
+              );
               await invoke("append_text_file", { path: filePathOrDir, content: "\n" });
             }
           }
@@ -336,26 +429,24 @@ export default function ExportModal({
             );
             const selectFields = projections.length > 0 ? projections.join(", ") : "*";
 
-            let offset = 0;
-            const batchSize = 1000;
-            while (offset < totalRows) {
-              setProgressMsg(
-                `Processing Table ${i + 1}/${tableList.length}: ${tableName} (${offset}/${totalRows} rows)...`
-              );
-
-              const dataQuery = `SELECT ${selectFields} FROM ${quotedTable} LIMIT ${batchSize} OFFSET ${offset}`;
-
-              const batchRows = await db.select<any[]>(dataQuery);
-              if (batchRows.length === 0) break;
-
-              let csvLines = "";
-              batchRows.forEach((row) => {
-                csvLines += columnNames.map(col => escapeCsvField(row[col])).join(",") + "\n";
-              });
-
-              await invoke("append_text_file", { path: fileTarget, content: csvLines });
-              offset += batchRows.length;
-            }
+            await forEachTableBatch(
+              db,
+              tableName,
+              selectFields,
+              columnNames,
+              (exported) => {
+                setProgressMsg(
+                  `Processing Table ${i + 1}/${tableList.length}: ${tableName} (${exported}/${totalRows} rows)...`
+                );
+              },
+              async (batchRows) => {
+                let csvLines = "";
+                batchRows.forEach((row) => {
+                  csvLines += columnNames.map(col => escapeCsvField(row[col])).join(",") + "\n";
+                });
+                await invoke("append_text_file", { path: fileTarget, content: csvLines });
+              }
+            );
           }
         }
       } else if (format === "json") {
@@ -369,6 +460,7 @@ export default function ExportModal({
           await invoke("save_file", { path: fileTarget, contents: "[\n" });
 
           const colMeta = await fetchColumnMetadata(db, tableName);
+          const columnNames = colMeta.map(c => c.name);
           
           // Get total rows
           const quotedTable = quote(tableName, connection.db_type);
@@ -382,26 +474,28 @@ export default function ExportModal({
             );
             const selectFields = projections.length > 0 ? projections.join(", ") : "*";
 
-            let offset = 0;
-            const batchSize = 1000;
-            while (offset < totalRows) {
-              setProgressMsg(
-                `Processing Table ${i + 1}/${tableList.length}: ${tableName} (${offset}/${totalRows} rows)...`
-              );
-
-              const dataQuery = `SELECT ${selectFields} FROM ${quotedTable} LIMIT ${batchSize} OFFSET ${offset}`;
-
-              const batchRows = await db.select<any[]>(dataQuery);
-              if (batchRows.length === 0) break;
-
-              let jsonLines = "";
-              batchRows.forEach((row, idx) => {
-                const isLastRow = (offset + idx) === totalRows - 1;
-                jsonLines += `  ${JSON.stringify(row)}${isLastRow ? "" : ","}\n`;
-              });
-
-              await invoke("append_text_file", { path: fileTarget, content: jsonLines });
-              offset += batchRows.length;
+            let isFirstRow = true;
+            await forEachTableBatch(
+              db,
+              tableName,
+              selectFields,
+              columnNames,
+              (exported) => {
+                setProgressMsg(
+                  `Processing Table ${i + 1}/${tableList.length}: ${tableName} (${exported}/${totalRows} rows)...`
+                );
+              },
+              async (batchRows) => {
+                let jsonLines = "";
+                batchRows.forEach((row) => {
+                  jsonLines += `${isFirstRow ? "" : ",\n"}  ${JSON.stringify(row)}`;
+                  isFirstRow = false;
+                });
+                await invoke("append_text_file", { path: fileTarget, content: jsonLines });
+              }
+            );
+            if (!isFirstRow) {
+              await invoke("append_text_file", { path: fileTarget, content: "\n" });
             }
           }
           
