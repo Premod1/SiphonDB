@@ -1243,7 +1243,8 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
           {activeTab === "diagram" && (
             <ErdTab
               connection={connection}
-              activeDb={activeDb}
+              activeDbName={activeDbName}
+              getOrLoadDb={getOrLoadDb}
               tables={tables}
               onTableSelect={setSelectedTable}
               setActiveTab={setActiveTab}
