@@ -1176,13 +1176,13 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
             </div>
           )}
 
-          {/* Connect/Loading overlay */}
-          {(isConnecting || isDataLoading) && (
-            <div className="absolute inset-0 bg-black/40 backdrop-blur-sm z-10 flex flex-col items-center justify-center space-y-3">
+          {/* Full overlay only while connecting; data loads keep rows visible (#11) */}
+          {isConnecting && (
+            <div className="absolute inset-0 bg-black/55 z-10 flex flex-col items-center justify-center space-y-3">
               <div className="p-4 bg-gray-900 border border-white/10 rounded-2xl shadow-xl flex items-center justify-center">
                 <RefreshCw className="w-8 h-8 text-indigo-500 animate-spin" />
               </div>
-              <p className="text-xs text-indigo-300 font-medium">{statusMessage || "Loading data..."}</p>
+              <p className="text-xs text-indigo-300 font-medium">{statusMessage || "Connecting..."}</p>
             </div>
           )}
 

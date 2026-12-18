@@ -120,6 +120,12 @@ export default function DataGrid({
               No PK
             </span>
           )}
+          {isDataLoading && (
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/20 text-[10px] text-indigo-300 font-medium">
+              <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
+              Loading...
+            </span>
+          )}
           <span className="text-gray-500">
             Previewing: <span className="font-semibold text-white">{selectedTable || "None"}</span>
           </span>
@@ -132,6 +138,13 @@ export default function DataGrid({
             <RefreshCw className={`w-3.5 h-3.5 ${isDataLoading ? "animate-spin" : ""}`} />
           </button>
         </div>
+      </div>
+
+      {/* Subtle inline loading bar while fetching new page/sort/filter data (#11) */}
+      <div className="h-0.5 w-full bg-transparent overflow-hidden shrink-0">
+        {isDataLoading && (
+          <div className="h-full w-full bg-indigo-500/70 animate-pulse" />
+        )}
       </div>
 
       {/* Data Table */}
@@ -201,7 +214,7 @@ export default function DataGrid({
                 })}
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/5">
+            <tbody className={`divide-y divide-white/5 transition-opacity duration-150 ${isDataLoading ? "opacity-60" : "opacity-100"}`}>
               {rows.length === 0 ? (
                 <tr>
                   <td colSpan={columns.length + 1} className="px-4 py-10 text-center text-xs text-gray-500 italic">
