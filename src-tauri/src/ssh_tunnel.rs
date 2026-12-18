@@ -13,6 +13,21 @@ pub struct TunnelInfo {
     pub session: Arc<Mutex<Session>>,
 }
 
+impl TunnelInfo {
+    /// Signals all bridge threads and the accept loop to stop, disconnects the SSH
+    /// session, and unblocks the local TcpListener (#25).
+    pub fn shutdown(&self) {
+        self.running.store(false, Ordering::SeqCst);
+        if let Ok(sess) = self.session.lock() {
+            let _ = sess.disconnect(None, "Tunnel stopped", None);
+        }
+        let addr = format!("127.0.0.1:{}", self.local_port);
+        if let Ok(sock_addr) = addr.parse() {
+            let _ = TcpStream::connect_timeout(&sock_addr, Duration::from_millis(50));
+        }
+    }
+}
+
 pub struct TunnelState(pub Mutex<HashMap<u32, TunnelInfo>>);
 
 struct SshConfig {
@@ -85,16 +100,22 @@ fn bridge_streams(mut a: TcpStream, mut b: ssh2::Channel, running: Arc<AtomicBoo
     let _ = a_clone.set_read_timeout(Some(Duration::from_millis(10)));
 
     let running_worker = running.clone();
+    // Per-connection flag so closing either side exits both bridge threads promptly (#25)
+    let conn_active = Arc::new(AtomicBool::new(true));
+    let conn_active_worker = conn_active.clone();
 
     // Spawn thread to copy from local DB client stream to remote SSH channel
     let writer_handle = thread::spawn(move || {
         let mut buffer = [0u8; 16384];
-        while running_worker.load(Ordering::Relaxed) {
+        while running_worker.load(Ordering::Relaxed) && conn_active_worker.load(Ordering::Relaxed) {
             match a_clone.read(&mut buffer) {
                 Ok(0) => break, // EOF from local DB client
                 Ok(n) => {
                     let mut offset = 0;
-                    while offset < n && running_worker.load(Ordering::Relaxed) {
+                    while offset < n
+                        && running_worker.load(Ordering::Relaxed)
+                        && conn_active_worker.load(Ordering::Relaxed)
+                    {
                         match b_clone.write(&buffer[offset..n]) {
                             Ok(0) => break,
                             Ok(w) => offset += w,
@@ -120,13 +141,14 @@ fn bridge_streams(mut a: TcpStream, mut b: ssh2::Channel, running: Arc<AtomicBoo
                 Err(_) => break, // Socket closed or error
             }
         }
+        conn_active_worker.store(false, Ordering::Relaxed);
         let _ = b_clone.send_eof();
         let _ = b_clone.close();
     });
 
     // Copy from remote SSH channel to local DB client stream in this thread
     let mut buffer = [0u8; 16384];
-    while running.load(Ordering::Relaxed) {
+    while running.load(Ordering::Relaxed) && conn_active.load(Ordering::Relaxed) {
         match b.read(&mut buffer) {
             Ok(0) => break, // EOF from remote DB server
             Ok(n) => {
@@ -145,6 +167,7 @@ fn bridge_streams(mut a: TcpStream, mut b: ssh2::Channel, running: Arc<AtomicBoo
         }
     }
 
+    conn_active.store(false, Ordering::Relaxed);
     let _ = a.shutdown(std::net::Shutdown::Both);
     let _ = b.close();
     let _ = writer_handle.join();
@@ -214,18 +237,36 @@ pub fn start_ssh_tunnel(
                 let running_conn = running_loop.clone();
 
                 thread::spawn(move || {
+                    if !running_conn.load(Ordering::Relaxed) {
+                        return;
+                    }
+
                     let channel_res = {
                         let sess = sess_holder.lock().unwrap();
+                        if !running_conn.load(Ordering::Relaxed) {
+                            return;
+                        }
                         sess.channel_direct_tcpip(&conf.remote_db_host, conf.remote_db_port, None)
                     };
 
                     let channel = match channel_res {
                         Ok(ch) => ch,
                         Err(e) => {
+                            // Do not reconnect if the tunnel was stopped while opening the channel (#25)
+                            if !running_conn.load(Ordering::Relaxed) {
+                                return;
+                            }
                             eprintln!("Failed to open direct-tcpip channel, trying reconnect: {}", e);
                             let mut sess_guard = sess_holder.lock().unwrap();
+                            if !running_conn.load(Ordering::Relaxed) {
+                                return;
+                            }
                             match connect_and_auth_ssh(&conf) {
                                 Ok(new_sess) => {
+                                    if !running_conn.load(Ordering::Relaxed) {
+                                        let _ = new_sess.disconnect(None, "Tunnel stopped", None);
+                                        return;
+                                    }
                                     *sess_guard = new_sess;
                                     match sess_guard.channel_direct_tcpip(
                                         &conf.remote_db_host,
@@ -247,14 +288,17 @@ pub fn start_ssh_tunnel(
                         }
                     };
 
+                    if !running_conn.load(Ordering::Relaxed) {
+                        return;
+                    }
                     bridge_streams(local_stream, channel, running_conn);
                 });
             }
         }
     });
 
-    // 5. Save in state map
-    {
+    // 5. Save in state map, shutting down any previously registered tunnel for the same id (#25)
+    let previous = {
         let mut map = state.0.lock().unwrap();
         map.insert(
             id,
@@ -263,7 +307,10 @@ pub fn start_ssh_tunnel(
                 running,
                 session: sess_shared,
             },
-        );
+        )
+    };
+    if let Some(old_tunnel) = previous {
+        old_tunnel.shutdown();
     }
 
     Ok(local_port)
@@ -280,16 +327,7 @@ pub fn stop_ssh_tunnel(
     };
 
     if let Some(t) = tunnel {
-        t.running.store(false, Ordering::Relaxed);
-        if let Ok(sess) = t.session.lock() {
-            let _ = sess.disconnect(None, "Tunnel stopped", None);
-        }
-        // Wake up TcpListener's accept block by making a dummy connection
-        let addr = format!("127.0.0.1:{}", t.local_port);
-        let _ = TcpStream::connect_timeout(
-            &addr.parse().unwrap_or_else(|_| "127.0.0.1:0".parse().unwrap()),
-            Duration::from_millis(50),
-        );
+        t.shutdown();
     }
 
     Ok(())
@@ -386,6 +424,34 @@ mod tests {
         }
 
         // Listener thread must cleanly exit and join
+        handle.join().unwrap();
+        assert!(!running.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn test_tunnel_shutdown_stops_running_and_unblocks_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let running = Arc::new(AtomicBool::new(true));
+        let session = Arc::new(Mutex::new(Session::new().unwrap()));
+
+        let info = TunnelInfo {
+            local_port: port,
+            running: running.clone(),
+            session,
+        };
+
+        let running_clone = running.clone();
+        let handle = thread::spawn(move || {
+            for stream in listener.incoming() {
+                if !running_clone.load(Ordering::Relaxed) {
+                    break;
+                }
+                let _ = stream;
+            }
+        });
+
+        info.shutdown();
         handle.join().unwrap();
         assert!(!running.load(Ordering::Relaxed));
     }
