@@ -120,6 +120,132 @@ export function hasMultipleStatements(sql: string): boolean {
 }
 
 /**
+ * Strips SQL comments and string literals (replacing them with spaces) so keyword
+ * regex checks (such as RETURNING or DDL statements) don't match text inside strings/comments.
+ */
+function stripCommentsAndStrings(sql: string): string {
+  let out = "";
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let inBacktick = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      if (ch === "\n") {
+        inLineComment = false;
+        out += "\n";
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        out += " ";
+        i++;
+      }
+      continue;
+    }
+    if (inSingleQuote) {
+      if (ch === "\\" && next) {
+        i++;
+      } else if (ch === "'" && next === "'") {
+        i++;
+      } else if (ch === "'") {
+        inSingleQuote = false;
+        out += " ";
+      }
+      continue;
+    }
+    if (inDoubleQuote) {
+      if (ch === "\\" && next) {
+        i++;
+      } else if (ch === '"' && next === '"') {
+        i++;
+      } else if (ch === '"') {
+        inDoubleQuote = false;
+        out += " ";
+      }
+      continue;
+    }
+    if (inBacktick) {
+      if (ch === "`" && next === "`") {
+        i++;
+      } else if (ch === "`") {
+        inBacktick = false;
+        out += " ";
+      }
+      continue;
+    }
+
+    if (ch === "-" && next === "-") {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      inSingleQuote = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDoubleQuote = true;
+      continue;
+    }
+    if (ch === "`") {
+      inBacktick = true;
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return out;
+}
+
+/**
+ * Returns true if the SQL query is expected to return a result set of rows
+ * (SELECT, WITH CTEs, EXPLAIN, DESCRIBE/DESC, SHOW, PRAGMA, VALUES, TABLE,
+ * or DML with a RETURNING clause) (#21).
+ */
+export function returnsRowsQuery(sql: string): boolean {
+  if (!sql || !sql.trim()) return false;
+  if (hasMultipleStatements(sql)) return false;
+
+  const clean = stripLeadingComments(sql).replace(/^\(+/, "").trim();
+  const firstWord = clean.split(/[\s(;]+/)[0].toLowerCase();
+
+  if (["select", "pragma", "show", "explain", "desc", "describe", "with", "values", "table"].includes(firstWord)) {
+    return true;
+  }
+
+  if (["insert", "update", "delete"].includes(firstWord)) {
+    const stripped = stripCommentsAndStrings(clean);
+    return /\breturning\b/i.test(stripped);
+  }
+
+  return false;
+}
+
+/**
+ * Returns true if the SQL query contains table-level DDL (CREATE/DROP/ALTER/RENAME TABLE)
+ * that requires refreshing the sidebar schema (#21).
+ */
+export function isTableDdlQuery(sql: string): boolean {
+  if (!sql || !sql.trim()) return false;
+  const stripped = stripCommentsAndStrings(sql);
+  return /\b(create|drop|alter|rename)\s+(?:temp(?:orary)?\s+)?table\b/i.test(stripped);
+}
+
+/**
  * Returns true if the query is a single-statement read-only / SELECT query
  * (such as SELECT, PRAGMA, SHOW, EXPLAIN, DESC, DESCRIBE).
  * Multi-statement queries or queries starting with INSERT/UPDATE/DELETE/CREATE/etc.

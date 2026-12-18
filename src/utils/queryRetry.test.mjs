@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   isConnectionError,
   isSelectQuery,
+  returnsRowsQuery,
+  isTableDdlQuery,
   hasMultipleStatements,
   stripLeadingComments,
 } from "./queryRetry.ts";
@@ -128,4 +130,38 @@ test("isSelectQuery identifies safe read-only queries and rejects writes or scri
   // Empty / invalid
   assert.equal(isSelectQuery(""), false);
   assert.equal(isSelectQuery("   "), false);
+});
+
+test("returnsRowsQuery detects CTEs, EXPLAIN, DESCRIBE, comments, and RETURNING (#21)", () => {
+  assert.equal(returnsRowsQuery("WITH active AS (SELECT * FROM users) SELECT * FROM active"), true);
+  assert.equal(returnsRowsQuery("-- leading comment\nWITH cte AS (SELECT 1) SELECT * FROM cte"), true);
+  assert.equal(returnsRowsQuery("/* block */ EXPLAIN ANALYZE SELECT * FROM users"), true);
+  assert.equal(returnsRowsQuery("DESCRIBE users"), true);
+  assert.equal(returnsRowsQuery("VALUES (1, 'a'), (2, 'b')"), true);
+  assert.equal(returnsRowsQuery("INSERT INTO users (name) VALUES ('Alice') RETURNING id, name"), true);
+  assert.equal(returnsRowsQuery("UPDATE users SET active = true WHERE id = 1 RETURNING *"), true);
+  assert.equal(returnsRowsQuery("DELETE FROM users WHERE id = 1 RETURNING id"), true);
+
+  // DML without RETURNING (or 'returning' only inside a string literal) must use execute()
+  assert.equal(returnsRowsQuery("INSERT INTO users (name) VALUES ('returning user')"), false);
+  assert.equal(returnsRowsQuery("UPDATE my_table SET note = 'returning soon' WHERE id = 1"), false);
+  assert.equal(returnsRowsQuery("DELETE FROM users WHERE id = 1"), false);
+  assert.equal(returnsRowsQuery("CREATE TABLE users (id int)"), false);
+  // Multi-statement scripts still go through execute()
+  assert.equal(returnsRowsQuery("SELECT 1; SELECT 2;"), false);
+});
+
+test("isTableDdlQuery matches table DDL and ignores table substrings in DML/strings (#21)", () => {
+  assert.equal(isTableDdlQuery("CREATE TABLE users (id INT)"), true);
+  assert.equal(isTableDdlQuery("CREATE TEMP TABLE tmp_users (id INT)"), true);
+  assert.equal(isTableDdlQuery("CREATE TEMPORARY TABLE tmp_users (id INT)"), true);
+  assert.equal(isTableDdlQuery("DROP TABLE IF EXISTS users"), true);
+  assert.equal(isTableDdlQuery("ALTER TABLE users ADD COLUMN age INT"), true);
+  assert.equal(isTableDdlQuery("RENAME TABLE old_users TO users"), true);
+
+  // Must NOT trigger reconnect on DML referencing a table name containing 'table'
+  assert.equal(isTableDdlQuery("UPDATE my_table SET x = 1 WHERE id = 2"), false);
+  assert.equal(isTableDdlQuery("DELETE FROM timetable WHERE id = 1"), false);
+  assert.equal(isTableDdlQuery("INSERT INTO notes (body) VALUES ('drop table users')"), false);
+  assert.equal(isTableDdlQuery("-- create table foo\nUPDATE users SET name = 'a'"), false);
 });
