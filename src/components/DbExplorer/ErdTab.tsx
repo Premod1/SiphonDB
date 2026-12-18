@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, MouseEvent } from "react";
 import Database from "@tauri-apps/plugin-sql";
 import { DbConnection } from "../../types/connection";
-import { quote } from "../../utils/db";
+import { quote, isConnectionError } from "../../utils/db";
 import { 
   ZoomIn, 
   ZoomOut, 
@@ -16,7 +16,8 @@ import {
 
 interface ErdTabProps {
   connection: DbConnection;
-  activeDb: Database | null;
+  activeDbName: string;
+  getOrLoadDb: (forceRefresh?: boolean) => Promise<Database>;
   tables: string[];
   onTableSelect: (table: string) => void;
   setActiveTab: (tab: "data" | "query" | "diagram") => void;
@@ -43,7 +44,8 @@ interface RelationInfo {
 
 export default function ErdTab({
   connection,
-  activeDb,
+  activeDbName,
+  getOrLoadDb,
   tables,
   onTableSelect,
   setActiveTab,
@@ -67,7 +69,11 @@ export default function ErdTab({
   const panStartRef = useRef<{ clientX: number; clientY: number; panX: number; panY: number } | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
 
-  const getStorageKey = () => `siphondb_erd_pos_${connection.id}_${activeDb ? activeDb.path.replace(/[^a-zA-Z0-9]/g, "_") : "default"}`;
+  const dbPathRef = useRef<string | null>(null);
+  const getStorageKey = () => {
+    const dbIdentity = dbPathRef.current || activeDbName || "default";
+    return `siphondb_erd_pos_${connection.id}_${dbIdentity.replace(/[^a-zA-Z0-9]/g, "_")}`;
+  };
 
   const calculateDefaultPos = (index: number) => {
     const cols = Math.max(3, Math.ceil(Math.sqrt(tables.length)));
@@ -116,160 +122,181 @@ export default function ErdTab({
   };
 
   const loadSchema = async () => {
-    if (!activeDb) return;
+    if (tables.length === 0) {
+      setSchemaTables([]);
+      setRelations([]);
+      return;
+    }
     setIsLoading(true);
     setError(null);
     try {
-      let colsList: { table_name: string; name: string; type: string }[] = [];
-      let pksList: { table_name: string; name: string }[] = [];
-      let fksList: { from_table: string; from_column: string; to_table: string; to_column: string }[] = [];
+      const fetchSchema = async (db: Database) => {
+        dbPathRef.current = db.path;
+        let colsList: { table_name: string; name: string; type: string }[] = [];
+        let pksList: { table_name: string; name: string }[] = [];
+        let fksList: { from_table: string; from_column: string; to_table: string; to_column: string }[] = [];
 
-      if (connection.db_type === "sqlite") {
-        // Collect per-table results, then append in tables[] order. Pushing into
-        // shared arrays from Promise.all races and shuffles column order (#29).
-        const sqliteMeta = await Promise.all(
-          tables.map(async (table) => {
-            const cols: { table_name: string; name: string; type: string }[] = [];
-            const pks: { table_name: string; name: string }[] = [];
-            const fks: {
-              from_table: string;
-              from_column: string;
-              to_table: string;
-              to_column: string;
-            }[] = [];
-            try {
-              const colInfo = await activeDb.select<any[]>(`PRAGMA table_info(${quote(table, "sqlite")})`);
-              colInfo.forEach((p) => {
-                cols.push({
-                  table_name: table,
-                  name: p.name,
-                  type: String(p.type).toLowerCase() || "text",
-                });
-                if (p.pk > 0) {
-                  pks.push({ table_name: table, name: p.name });
-                }
-              });
-
-              const fkInfo = await activeDb.select<any[]>(`PRAGMA foreign_key_list(${quote(table, "sqlite")})`);
-              fkInfo.forEach((f) => {
-                if (f.table && f.from && f.to) {
-                  fks.push({
-                    from_table: table,
-                    from_column: f.from,
-                    to_table: f.table,
-                    to_column: f.to,
+        if (connection.db_type === "sqlite") {
+          // Collect per-table results, then append in tables[] order. Pushing into
+          // shared arrays from Promise.all races and shuffles column order (#29).
+          const sqliteMeta = await Promise.all(
+            tables.map(async (table) => {
+              const cols: { table_name: string; name: string; type: string }[] = [];
+              const pks: { table_name: string; name: string }[] = [];
+              const fks: {
+                from_table: string;
+                from_column: string;
+                to_table: string;
+                to_column: string;
+              }[] = [];
+              try {
+                const colInfo = await db.select<any[]>(`PRAGMA table_info(${quote(table, "sqlite")})`);
+                colInfo.forEach((p) => {
+                  cols.push({
+                    table_name: table,
+                    name: p.name,
+                    type: String(p.type).toLowerCase() || "text",
                   });
-                }
-              });
-            } catch (err) {
-              console.warn(`Failed to read metadata for table ${table}:`, err);
-            }
-            return { cols, pks, fks };
-          })
-        );
-        for (const meta of sqliteMeta) {
-          colsList.push(...meta.cols);
-          pksList.push(...meta.pks);
-          fksList.push(...meta.fks);
+                  if (p.pk > 0) {
+                    pks.push({ table_name: table, name: p.name });
+                  }
+                });
+
+                const fkInfo = await db.select<any[]>(`PRAGMA foreign_key_list(${quote(table, "sqlite")})`);
+                fkInfo.forEach((f) => {
+                  if (f.table && f.from && f.to) {
+                    fks.push({
+                      from_table: table,
+                      from_column: f.from,
+                      to_table: f.table,
+                      to_column: f.to,
+                    });
+                  }
+                });
+              } catch (err) {
+                console.warn(`Failed to read metadata for table ${table}:`, err);
+              }
+              return { cols, pks, fks };
+            })
+          );
+          for (const meta of sqliteMeta) {
+            colsList.push(...meta.cols);
+            pksList.push(...meta.pks);
+            fksList.push(...meta.fks);
+          }
+        } else if (connection.db_type === "postgres") {
+          const colsQuery = `
+            SELECT table_name, column_name AS name, data_type AS type
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+            ORDER BY table_name, ordinal_position;
+          `;
+          colsList = await db.select<any[]>(colsQuery);
+
+          const pksQuery = `
+            SELECT kcu.table_name, kcu.column_name AS name
+            FROM information_schema.table_constraints t
+            JOIN information_schema.key_column_usage kcu
+              ON kcu.constraint_name = t.constraint_name
+              AND kcu.table_schema = t.table_schema
+            WHERE t.constraint_type = 'PRIMARY KEY' AND t.table_schema = 'public';
+          `;
+          pksList = await db.select<any[]>(pksQuery);
+
+          const fksQuery = `
+            SELECT
+                tc.table_name AS from_table,
+                kcu.column_name AS from_column,
+                ccu.table_name AS to_table,
+                ccu.column_name AS to_column
+            FROM
+                information_schema.table_constraints AS tc
+                JOIN information_schema.key_column_usage AS kcu
+                  ON tc.constraint_name = kcu.constraint_name
+                  AND tc.table_schema = kcu.table_schema
+                JOIN information_schema.constraint_column_usage AS ccu
+                  ON ccu.constraint_name = tc.constraint_name
+                  AND ccu.table_schema = ccu.table_schema
+            WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public';
+          `;
+          fksList = await db.select<any[]>(fksQuery);
+        } else {
+          // mysql
+          const colsQuery = `
+            SELECT CAST(table_name AS CHAR) AS table_name, CAST(column_name AS CHAR) AS name, CAST(data_type AS CHAR) AS type
+            FROM information_schema.columns
+            WHERE table_schema = DATABASE()
+            ORDER BY table_name, ordinal_position;
+          `;
+          colsList = await db.select<any[]>(colsQuery);
+
+          const pksQuery = `
+            SELECT CAST(table_name AS CHAR) AS table_name, CAST(column_name AS CHAR) AS name
+            FROM information_schema.key_column_usage
+            WHERE table_schema = DATABASE() AND constraint_name = 'PRIMARY';
+          `;
+          pksList = await db.select<any[]>(pksQuery);
+
+          const fksQuery = `
+            SELECT
+                CAST(table_name AS CHAR) AS from_table,
+                CAST(column_name AS CHAR) AS from_column,
+                CAST(referenced_table_name AS CHAR) AS to_table,
+                CAST(referenced_column_name AS CHAR) AS to_column
+            FROM information_schema.key_column_usage
+            WHERE table_schema = DATABASE() AND referenced_table_name IS NOT NULL;
+          `;
+          fksList = await db.select<any[]>(fksQuery);
         }
-      } else if (connection.db_type === "postgres") {
-        const colsQuery = `
-          SELECT table_name, column_name AS name, data_type AS type
-          FROM information_schema.columns
-          WHERE table_schema = 'public'
-          ORDER BY table_name, ordinal_position;
-        `;
-        colsList = await activeDb.select<any[]>(colsQuery);
 
-        const pksQuery = `
-          SELECT kcu.table_name, kcu.column_name AS name
-          FROM information_schema.table_constraints t
-          JOIN information_schema.key_column_usage kcu
-            ON kcu.constraint_name = t.constraint_name
-            AND kcu.table_schema = t.table_schema
-          WHERE t.constraint_type = 'PRIMARY KEY' AND t.table_schema = 'public';
-        `;
-        pksList = await activeDb.select<any[]>(pksQuery);
+        const tableMap: Record<string, ColumnInfo[]> = {};
+        tables.forEach((t) => {
+          tableMap[t] = [];
+        });
 
-        const fksQuery = `
-          SELECT
-              tc.table_name AS from_table,
-              kcu.column_name AS from_column,
-              ccu.table_name AS to_table,
-              ccu.column_name AS to_column
-          FROM
-              information_schema.table_constraints AS tc
-              JOIN information_schema.key_column_usage AS kcu
-                ON tc.constraint_name = kcu.constraint_name
-                AND tc.table_schema = kcu.table_schema
-              JOIN information_schema.constraint_column_usage AS ccu
-                ON ccu.constraint_name = tc.constraint_name
-                AND ccu.table_schema = ccu.table_schema
-          WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public';
-        `;
-        fksList = await activeDb.select<any[]>(fksQuery);
-      } else {
-        // mysql
-        const colsQuery = `
-          SELECT CAST(table_name AS CHAR) AS table_name, CAST(column_name AS CHAR) AS name, CAST(data_type AS CHAR) AS type
-          FROM information_schema.columns
-          WHERE table_schema = DATABASE()
-          ORDER BY table_name, ordinal_position;
-        `;
-        colsList = await activeDb.select<any[]>(colsQuery);
+        colsList.forEach((col) => {
+          if (tableMap[col.table_name]) {
+            const isPk = pksList.some((pk) => pk.table_name === col.table_name && pk.name === col.name);
+            const isFk = fksList.some((fk) => fk.from_table === col.table_name && fk.from_column === col.name);
+            tableMap[col.table_name].push({
+              name: col.name,
+              type: col.type,
+              isPk,
+              isFk,
+            });
+          }
+        });
 
-        const pksQuery = `
-          SELECT CAST(table_name AS CHAR) AS table_name, CAST(column_name AS CHAR) AS name
-          FROM information_schema.key_column_usage
-          WHERE table_schema = DATABASE() AND constraint_name = 'PRIMARY';
-        `;
-        pksList = await activeDb.select<any[]>(pksQuery);
+        const parsedTables: TableInfo[] = Object.entries(tableMap).map(([name, cols]) => ({
+          name,
+          columns: cols,
+        }));
 
-        const fksQuery = `
-          SELECT
-              CAST(table_name AS CHAR) AS from_table,
-              CAST(column_name AS CHAR) AS from_column,
-              CAST(referenced_table_name AS CHAR) AS to_table,
-              CAST(referenced_column_name AS CHAR) AS to_column
-          FROM information_schema.key_column_usage
-          WHERE table_schema = DATABASE() AND referenced_table_name IS NOT NULL;
-        `;
-        fksList = await activeDb.select<any[]>(fksQuery);
+        const parsedRelations: RelationInfo[] = fksList.map((fk) => ({
+          fromTable: fk.from_table,
+          fromColumn: fk.from_column,
+          toTable: fk.to_table,
+          toColumn: fk.to_column,
+        }));
+
+        setSchemaTables(parsedTables);
+        setRelations(parsedRelations);
+        initializePositions(parsedTables);
+      };
+
+      // Always resolve the live DB instance via getOrLoadDb so silent reconnects don't leave ERD on a closed DB (#20)
+      let db = await getOrLoadDb();
+      try {
+        await fetchSchema(db);
+      } catch (err) {
+        if (isConnectionError(err)) {
+          console.warn("Retrying ERD schema load due to connection error:", err);
+          db = await getOrLoadDb(true);
+          await fetchSchema(db);
+        } else {
+          throw err;
+        }
       }
-
-      const tableMap: Record<string, ColumnInfo[]> = {};
-      tables.forEach((t) => {
-        tableMap[t] = [];
-      });
-
-      colsList.forEach((col) => {
-        if (tableMap[col.table_name]) {
-          const isPk = pksList.some((pk) => pk.table_name === col.table_name && pk.name === col.name);
-          const isFk = fksList.some((fk) => fk.from_table === col.table_name && fk.from_column === col.name);
-          tableMap[col.table_name].push({
-            name: col.name,
-            type: col.type,
-            isPk,
-            isFk,
-          });
-        }
-      });
-
-      const parsedTables: TableInfo[] = Object.entries(tableMap).map(([name, cols]) => ({
-        name,
-        columns: cols,
-      }));
-
-      const parsedRelations: RelationInfo[] = fksList.map((fk) => ({
-        fromTable: fk.from_table,
-        fromColumn: fk.from_column,
-        toTable: fk.to_table,
-        toColumn: fk.to_column,
-      }));
-
-      setSchemaTables(parsedTables);
-      setRelations(parsedRelations);
-      initializePositions(parsedTables);
     } catch (err: any) {
       console.error("Failed to load ERD schema:", err);
       setError(err?.message || "Failed to load database schema.");
@@ -280,7 +307,7 @@ export default function ErdTab({
 
   useEffect(() => {
     loadSchema();
-  }, [activeDb, tables.length]);
+  }, [activeDbName, tables]);
 
   // Window-level mouse listeners for seamless panning and dragging
   useEffect(() => {
