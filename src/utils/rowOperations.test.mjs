@@ -6,6 +6,8 @@ import {
   buildFilterWhereClause,
   buildDeleteRowQuery,
   buildUpdateRowQuery,
+  buildInsertRowPayload,
+  buildUpdateRowSetPayload,
   buildColumnProjection,
   getColumnCastType,
 } from "./rowOperations.ts";
@@ -234,5 +236,55 @@ test("buildColumnProjection casts decimal/blob/geometry as CHAR in MySQL and SQL
     "CAST(`data` AS CHAR) AS `data`"
   );
   assert.equal(buildColumnProjection("id", "int", "mysql"), "`id`");
+});
+
+test("buildInsertRowPayload preserves numeric strings and big IDs without Number() coercion (#19)", () => {
+  const payload = buildInsertRowPayload(
+    ["zip", "big_id", "note", "empty_default"],
+    {
+      zip: "00123",
+      big_id: "9007199254740993",
+      note: "",
+      empty_default: "",
+    },
+    {
+      zip: false,
+      big_id: false,
+      note: true,
+      empty_default: false,
+    },
+    "postgres"
+  );
+
+  assert.deepEqual(payload.activeCols, ['"zip"', '"big_id"', '"note"']);
+  assert.deepEqual(payload.placeholders, ["$1", "$2", "NULL"]);
+  assert.deepEqual(payload.params, ["00123", "9007199254740993"]);
+});
+
+test("buildUpdateRowSetPayload preserves numeric strings and allows setting empty strings (#19)", () => {
+  const payload = buildUpdateRowSetPayload(
+    ["zip", "big_id", "bio", "deleted_at"],
+    {
+      zip: "00123",
+      big_id: "9007199254740993",
+      bio: "",
+      deleted_at: "",
+    },
+    {
+      zip: false,
+      big_id: false,
+      bio: false,
+      deleted_at: true,
+    },
+    "postgres"
+  );
+
+  assert.deepEqual(payload.setStatements, [
+    '"zip" = $1',
+    '"big_id" = $2',
+    '"bio" = $3',
+    '"deleted_at" = NULL',
+  ]);
+  assert.deepEqual(payload.params, ["00123", "9007199254740993", ""]);
 });
 

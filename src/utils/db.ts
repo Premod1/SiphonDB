@@ -8,6 +8,8 @@ export {
   buildFilterWhereClause,
   buildDeleteRowQuery,
   buildUpdateRowQuery,
+  buildInsertRowPayload,
+  buildUpdateRowSetPayload,
   buildColumnProjection,
   getColumnCastType,
 } from "./rowOperations";
