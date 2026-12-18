@@ -1,10 +1,13 @@
 import { useState } from "react";
+import Database from "@tauri-apps/plugin-sql";
+import { invoke } from "@tauri-apps/api/core";
 import { useConnectionManager } from "./hooks/useConnectionManager";
 import { DbConnection } from "./types/connection";
+import { getConnectionUri } from "./utils/db";
 import Sidebar from "./components/Sidebar";
 import ConnectionModal from "./components/ConnectionModal";
 import DbExplorer from "./components/DbExplorer";
-import { Database, Server, Key, Eye, EyeOff, ShieldAlert, ArrowRight, Activity, Terminal, Play, LogOut, Menu } from "lucide-react";
+import { Database as DatabaseIcon, Server, Key, Eye, EyeOff, ShieldAlert, ShieldCheck, ArrowRight, Activity, Terminal, Play, LogOut, Menu } from "lucide-react";
 
 function App() {
   const {
@@ -62,23 +65,81 @@ function App() {
     return success;
   };
 
-  const simulateTestConnection = () => {
+  const handleTestConnection = async () => {
+    if (!selectedConnection) return;
+
     setTestStatus("testing");
     setTestMessage("Initiating connection handshake...");
-    
-    setTimeout(() => {
-      setTestMessage(`Resolving host ${selectedConnection?.host || 'local'}...`);
-    }, 800);
 
-    setTimeout(() => {
-      if (selectedConnection?.db_type === "sqlite") {
-        setTestStatus("success");
-        setTestMessage(`Successfully connected to SQLite database: ${selectedConnection.database_name}`);
-      } else {
-        setTestStatus("success");
-        setTestMessage(`Handshake successful! Logged in as ${selectedConnection?.username} on database ${selectedConnection?.database_name}`);
+    const startedAt = Date.now();
+    const testTunnelId = (selectedConnection.id ?? 9999) + 100000;
+    let localSshPort: number | null = null;
+    let testDb: Database | null = null;
+
+    try {
+      if (selectedConnection.use_ssh && selectedConnection.db_type !== "sqlite") {
+        setTestMessage(
+          `Establishing SSH tunnel to ${selectedConnection.ssh_host || "host"}:${selectedConnection.ssh_port || 22}...`
+        );
+        localSshPort = await invoke<number>("start_ssh_tunnel", {
+          id: testTunnelId,
+          sshHost: selectedConnection.ssh_host || "",
+          sshPort: selectedConnection.ssh_port || 22,
+          sshUsername: selectedConnection.ssh_username || "",
+          sshPassword: selectedConnection.ssh_password || null,
+          sshKeyPath: selectedConnection.ssh_key_path || null,
+          remoteDbHost: selectedConnection.host || "127.0.0.1",
+          remoteDbPort:
+            selectedConnection.port || (selectedConnection.db_type === "mysql" ? 3306 : 5432),
+        });
       }
-    }, 1800);
+
+      let dbName = selectedConnection.database_name?.trim() || "";
+      if (!dbName && selectedConnection.db_type !== "sqlite") {
+        dbName = selectedConnection.db_type === "postgres" ? "postgres" : "mysql";
+      }
+
+      const targetLabel =
+        selectedConnection.db_type === "sqlite"
+          ? selectedConnection.database_name
+          : `${selectedConnection.host || "127.0.0.1"}:${selectedConnection.port}`;
+      setTestMessage(`Connecting to ${targetLabel}...`);
+
+      const uri = getConnectionUri(selectedConnection, dbName, localSshPort);
+      testDb = await Database.load(uri);
+      await testDb.select("SELECT 1");
+
+      const elapsedMs = Date.now() - startedAt;
+      setTestStatus("success");
+      if (selectedConnection.db_type === "sqlite") {
+        setTestMessage(
+          `Connected to SQLite database "${selectedConnection.database_name}" in ${elapsedMs}ms.`
+        );
+      } else {
+        setTestMessage(
+          `Connected to ${dbName} on ${targetLabel}${localSshPort ? " via SSH tunnel" : ""} as ${selectedConnection.username || "(default user)"} in ${elapsedMs}ms.`
+        );
+      }
+    } catch (err: any) {
+      console.error("Test connection failed:", err);
+      setTestStatus("error");
+      setTestMessage(err?.message || String(err) || "Connection test failed.");
+    } finally {
+      if (testDb) {
+        try {
+          await testDb.close(testDb.path);
+        } catch (closeErr) {
+          console.error("Error closing test DB connection:", closeErr);
+        }
+      }
+      if (localSshPort !== null) {
+        try {
+          await invoke("stop_ssh_tunnel", { id: testTunnelId });
+        } catch (stopErr) {
+          console.error("Error stopping test SSH tunnel:", stopErr);
+        }
+      }
+    }
   };
 
   return (
@@ -160,7 +221,7 @@ function App() {
                 <div className="flex items-center justify-between pb-6 border-b border-white/5">
                   <div className="flex items-center gap-4">
                     <div className="p-4 bg-gray-900 border border-white/10 rounded-2xl shadow-xl">
-                      <Database className="w-8 h-8 text-indigo-400" />
+                      <DatabaseIcon className="w-8 h-8 text-indigo-400" />
                     </div>
                     <div>
                       <h2 className="text-2xl font-bold text-white tracking-tight">{selectedConnection.connection_name}</h2>
@@ -178,7 +239,7 @@ function App() {
 
                   <div className="flex gap-3">
                     <button
-                      onClick={simulateTestConnection}
+                      onClick={handleTestConnection}
                       disabled={testStatus === "testing"}
                       className="flex items-center gap-2 px-4 py-2.5 bg-white/5 hover:bg-white/10 text-gray-300 font-medium rounded-xl text-sm transition-all cursor-pointer"
                     >
@@ -207,7 +268,7 @@ function App() {
                     {testStatus === "testing" ? (
                       <Activity className="w-5 h-5 text-indigo-400 animate-spin shrink-0 mt-0.5" />
                     ) : testStatus === "success" ? (
-                      <Database className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                      <DatabaseIcon className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
                     ) : (
                       <ShieldAlert className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
                     )}
@@ -265,7 +326,7 @@ function App() {
                           Security & Password
                         </h3>
                         <p className="text-xs text-gray-500 leading-relaxed">
-                          For testing purposes, passwords are saved in plaintext locally inside the SQLite database.
+                          Database and SSH credentials are encrypted locally using AES-256-GCM before being saved to the SQLite configuration store.
                         </p>
                         
                         <div className="flex items-center gap-3 bg-gray-950/60 border border-white/5 p-3 rounded-xl">
@@ -285,12 +346,12 @@ function App() {
                         </div>
                       </div>
                       
-                      <div className="flex items-start gap-2 bg-yellow-950/20 border border-yellow-800/40 p-3 rounded-xl mt-4">
-                        <ShieldAlert className="w-4 h-4 text-yellow-400 shrink-0 mt-0.5" />
+                      <div className="flex items-start gap-2 bg-emerald-950/20 border border-emerald-800/40 p-3 rounded-xl mt-4">
+                        <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                         <div>
-                          <p className="text-[11px] font-semibold text-yellow-300">Plaintext Storage Warning</p>
+                          <p className="text-[11px] font-semibold text-emerald-300">AES-256-GCM Encrypted Storage</p>
                           <p className="text-[10px] text-gray-500 mt-0.5 leading-relaxed">
-                            To encrypt, look inside <code className="text-indigo-400 font-mono">useConnectionManager.ts</code> where a secure password handler TODO is defined.
+                            Passwords are encrypted at rest with a locally managed encryption key in the app data directory.
                           </p>
                         </div>
                       </div>
@@ -312,7 +373,7 @@ function App() {
               <div className="relative group mb-6">
                 <div className="absolute inset-0 bg-indigo-500/10 rounded-full blur-2xl group-hover:scale-110 transition-transform duration-500" />
                 <div className="relative p-6 bg-gradient-to-tr from-indigo-950/60 to-purple-950/40 border border-indigo-500/20 rounded-full shadow-2xl">
-                  <Database className="w-16 h-16 text-indigo-400" />
+                  <DatabaseIcon className="w-16 h-16 text-indigo-400" />
                 </div>
               </div>
               <h3 className="text-xl font-bold text-white tracking-tight">SiphonDB Connection Manager</h3>
