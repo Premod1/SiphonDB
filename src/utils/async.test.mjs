@@ -28,6 +28,24 @@ test("createDebouncer only invokes the latest scheduled callback after delay (#7
   assert.deepEqual(calls, ["abc"]);
 });
 
+test("createLatestRequestTracker drops out-of-order async responses (#17)", async () => {
+  const tracker = createLatestRequestTracker();
+  let committed = null;
+
+  const run = async (label, delayMs) => {
+    const guard = tracker.next();
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (guard.isStale()) return;
+    committed = label;
+  };
+
+  const slowFirst = run("page-1", 50);
+  const fastSecond = run("page-2", 10);
+
+  await Promise.all([slowFirst, fastSecond]);
+  assert.equal(committed, "page-2");
+});
+
 test("createDebouncer cancel prevents pending callback from firing (#7)", async () => {
   const debouncer = createDebouncer(30);
   let called = false;

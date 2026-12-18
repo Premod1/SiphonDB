@@ -291,18 +291,15 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
         const countResult = await activeDbInstance.select<{ count: any }[]>(countQuery, whereParams);
         if (guard.isStale()) return;
         const total = Number(countResult[0]?.count || 0);
-        setTotalRows(total);
 
         // 2. Fetch PK metadata
         const pks = await fetchPrimaryKeys(tableName, activeDbInstance);
         if (guard.isStale()) return;
-        setPrimaryKeys(pks);
 
         // 3. Fetch column metadata for cast conversions
         const colMeta = await fetchColumnMetadata(tableName, activeDbInstance);
         if (guard.isStale()) return;
         const columnNamesList = colMeta.map(c => c.name);
-        setColumns(columnNamesList);
 
         // Build the select projections
         const projections = colMeta.map(col =>
@@ -316,6 +313,11 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
         const dataQuery = `SELECT ${selectFields} FROM ${quotedTable}${whereString}${orderString} LIMIT ${pageSize} OFFSET ${offset}`;
         const data = await activeDbInstance.select<any[]>(dataQuery, whereParams);
         if (guard.isStale()) return;
+
+        // Commit all table data state atomically only when this request is still latest (#17)
+        setTotalRows(total);
+        setPrimaryKeys(pks);
+        setColumns(columnNamesList);
         setRows(data);
         setPage(targetPage);
       };
