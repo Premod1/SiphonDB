@@ -15,6 +15,8 @@ export type { FilterWhereClause } from "./rowOperations";
 export {
   isConnectionError,
   isSelectQuery,
+  returnsRowsQuery,
+  isTableDdlQuery,
   hasMultipleStatements,
   stripLeadingComments,
 } from "./queryRetry";

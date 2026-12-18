@@ -11,6 +11,8 @@ import {
   buildColumnProjection,
   isConnectionError,
   isSelectQuery,
+  returnsRowsQuery,
+  isTableDdlQuery,
 } from "../../utils/db";
 import TableSidebar from "./TableSidebar";
 import DataGrid from "./DataGrid";
@@ -1054,10 +1056,11 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
 
     try {
       let db = await getOrLoadDb();
-      const isSelect = isSelectQuery(sqlQuery);
+      const shouldSelect = returnsRowsQuery(sqlQuery);
+      const canAutoRetry = isSelectQuery(sqlQuery);
       
       const runQuery = async (activeDbInstance: Database) => {
-        if (isSelect) {
+        if (shouldSelect) {
           const results = await activeDbInstance.select<any[]>(sqlQuery);
           setQueryResult(results);
           if (results.length > 0) {
@@ -1068,7 +1071,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
           setQueryResult([{ message: "Query executed successfully", affectedRows: result.rowsAffected }]);
           setQueryColumns(["message", "affectedRows"]);
           
-          if (sqlQuery.toLowerCase().includes("table")) {
+          if (isTableDdlQuery(sqlQuery)) {
             connectToDatabase(activeDbName);
           }
         }
@@ -1078,7 +1081,7 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
         await runQuery(db);
         await addHistoryItem(sqlQuery);
       } catch (err) {
-        if (isSelect && isConnectionError(err)) {
+        if (canAutoRetry && isConnectionError(err)) {
           console.warn("Retrying user query due to connection error:", err);
           db = await getOrLoadDb(true);
           await runQuery(db);
