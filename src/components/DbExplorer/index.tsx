@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import Database from "@tauri-apps/plugin-sql";
 import { invoke } from "@tauri-apps/api/core";
 import { DbConnection } from "../../types/connection";
@@ -18,10 +18,12 @@ import {
 } from "../../utils/db";
 import TableSidebar from "./TableSidebar";
 import DataGrid from "./DataGrid";
-import SqlEditorTab from "./SqlEditorTab";
-import ErdTab from "./ErdTab";
 import RowEditorModal from "./RowEditorModal";
-import ExportModal from "./ExportModal";
+
+// Lazy-load heavy tabs and modals (CodeMirror, ERD, Export) to reduce initial bundle size (#14)
+const SqlEditorTab = lazy(() => import("./SqlEditorTab"));
+const ErdTab = lazy(() => import("./ErdTab"));
+const ExportModal = lazy(() => import("./ExportModal"));
 import { ShieldCheck, ChevronLeft, ChevronRight, AlertCircle, RefreshCw } from "lucide-react";
 import { useQueryManager } from "../../hooks/useQueryManager";
 import { createDebouncer, createLatestRequestTracker } from "../../utils/async";
@@ -1200,34 +1202,50 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
 
           {/* PANEL 2: SQL Editor */}
           {activeTab === "query" && (
-            <SqlEditorTab
-              sqlQuery={sqlQuery}
-              setSqlQuery={setSqlQuery}
-              isQueryRunning={isQueryRunning}
-              queryError={queryError}
-              queryResult={queryResult}
-              queryColumns={queryColumns}
-              handleRunQuery={handleRunQuery}
-              schemaInfo={schemaInfo}
-              history={history}
-              savedQueries={savedQueries}
-              deleteHistoryItem={deleteHistoryItem}
-              clearHistory={clearHistory}
-              saveQueryItem={saveQueryItem}
-              deleteSavedQueryItem={deleteSavedQueryItem}
-            />
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center text-xs text-gray-500">
+                  Loading SQL Editor...
+                </div>
+              }
+            >
+              <SqlEditorTab
+                sqlQuery={sqlQuery}
+                setSqlQuery={setSqlQuery}
+                isQueryRunning={isQueryRunning}
+                queryError={queryError}
+                queryResult={queryResult}
+                queryColumns={queryColumns}
+                handleRunQuery={handleRunQuery}
+                schemaInfo={schemaInfo}
+                history={history}
+                savedQueries={savedQueries}
+                deleteHistoryItem={deleteHistoryItem}
+                clearHistory={clearHistory}
+                saveQueryItem={saveQueryItem}
+                deleteSavedQueryItem={deleteSavedQueryItem}
+              />
+            </Suspense>
           )}
 
           {/* PANEL 3: Database Diagram */}
           {activeTab === "diagram" && (
-            <ErdTab
-              connection={connection}
-              activeDbName={activeDbName}
-              getOrLoadDb={getOrLoadDb}
-              tables={tables}
-              onTableSelect={setSelectedTable}
-              setActiveTab={setActiveTab}
-            />
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center text-xs text-gray-500">
+                  Loading Database Diagram...
+                </div>
+              }
+            >
+              <ErdTab
+                connection={connection}
+                activeDbName={activeDbName}
+                getOrLoadDb={getOrLoadDb}
+                tables={tables}
+                onTableSelect={setSelectedTable}
+                setActiveTab={setActiveTab}
+              />
+            </Suspense>
           )}
         </div>
       </div>
@@ -1247,16 +1265,20 @@ export default function DbExplorer({ connection }: DbExplorerProps) {
         handleSaveRow={handleSaveRow}
       />
 
-      {/* Export Database Modal Dialog */}
-      <ExportModal
-        isOpen={isExportModalOpen}
-        onClose={handleCloseExportModal}
-        connection={connection}
-        tables={tables}
-        activeDbName={activeDbName}
-        getOrLoadDb={getOrLoadDb}
-        sshLocalPort={sshLocalPortRef.current}
-      />
+      {/* Export Database Modal Dialog (lazy-loaded on first open #14) */}
+      {isExportModalOpen && (
+        <Suspense fallback={null}>
+          <ExportModal
+            isOpen={isExportModalOpen}
+            onClose={handleCloseExportModal}
+            connection={connection}
+            tables={tables}
+            activeDbName={activeDbName}
+            getOrLoadDb={getOrLoadDb}
+            sshLocalPort={sshLocalPortRef.current}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

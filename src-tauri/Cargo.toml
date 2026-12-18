@@ -32,4 +32,10 @@ base64 = "0.21"
 [patch.crates-io]
 tauri-plugin-sql = { path = "crates/tauri-plugin-sql" }
 
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
 
