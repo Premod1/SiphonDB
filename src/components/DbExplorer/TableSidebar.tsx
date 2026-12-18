@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Table, RefreshCw, Search, ChevronDown, Download } from "lucide-react";
 import { DbConnection } from "../../types/connection";
 
@@ -17,7 +18,7 @@ interface TableSidebarProps {
   onExportClick: () => void;
 }
 
-export default function TableSidebar({
+const TableSidebar = memo(function TableSidebar({
   connection,
   isTableSidebarOpen,
   isConnecting,
@@ -148,4 +149,6 @@ export default function TableSidebar({
       </div>
     </div>
   );
-}
+});
+
+export default TableSidebar;
