@@ -19,23 +19,14 @@ export interface SavedQueryItem {
 }
 
 let dbInstance: Database | null = null;
+let dbInitPromise: Promise<Database> | null = null;
 
 async function getDb(): Promise<Database> {
   if (dbInstance) return dbInstance;
-  dbInstance = await Database.load("sqlite:connections.db");
-  return dbInstance;
-}
-
-export function useQueryManager(connectionId?: number, databaseName?: string) {
-  const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [savedQueries, setSavedQueries] = useState<SavedQueryItem[]>([]);
-
-  // Load history and saved queries
-  const loadData = useCallback(async () => {
-    try {
-      const db = await getDb();
-      
-      // Ensure tables exist
+  if (!dbInitPromise) {
+    dbInitPromise = (async () => {
+      const db = await Database.load("sqlite:connections.db");
+      // Initialize schema once at startup instead of running DDL on every loadData() (#14)
       await db.execute(`
         CREATE TABLE IF NOT EXISTS query_history (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,7 +36,6 @@ export function useQueryManager(connectionId?: number, databaseName?: string) {
           executed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
       `);
-
       await db.execute(`
         CREATE TABLE IF NOT EXISTS saved_queries (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -56,6 +46,24 @@ export function useQueryManager(connectionId?: number, databaseName?: string) {
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
       `);
+      dbInstance = db;
+      return db;
+    })().catch((err) => {
+      dbInitPromise = null;
+      throw err;
+    });
+  }
+  return dbInitPromise;
+}
+
+export function useQueryManager(connectionId?: number, databaseName?: string) {
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [savedQueries, setSavedQueries] = useState<SavedQueryItem[]>([]);
+
+  // Load history and saved queries
+  const loadData = useCallback(async () => {
+    try {
+      const db = await getDb();
 
       // Load matching connection & database history
       let historyResults: HistoryItem[] = [];
