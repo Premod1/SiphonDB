@@ -1,9 +1,15 @@
-import { memo, useMemo, useState, useCallback } from "react";
+import { memo, useMemo, useState, useCallback, useRef, useEffect } from "react";
 import { Terminal, Play, AlertCircle, Table, History, Bookmark, Trash2, X, BookmarkPlus } from "lucide-react";
 import CodeMirror from "@uiw/react-codemirror";
 import { sql } from "@codemirror/lang-sql";
 import { HistoryItem, SavedQueryItem } from "../../hooks/useQueryManager";
 import { parseTimestamp } from "../../utils/time";
+import { computeVirtualWindow } from "../../utils/virtualWindow";
+
+const INITIAL_ROW_CAP = 1000;
+const ROW_CAP_STEP = 1000;
+const RESULT_ROW_HEIGHT = 36;
+const RESULT_OVERSCAN = 12;
 
 const EDITOR_BASIC_SETUP = {
   lineNumbers: true,
@@ -49,6 +55,55 @@ const SqlEditorTab = memo(function SqlEditorTab({
   const [activeTab, setActiveTab] = useState<"history" | "saved">("history");
   const [isSaving, setIsSaving] = useState(false);
   const [newQueryName, setNewQueryName] = useState("");
+  const [rowCap, setRowCap] = useState(INITIAL_ROW_CAP);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(400);
+  const resultsScrollRef = useRef<HTMLDivElement>(null);
+
+  // Reset row cap & scroll position whenever a new query result arrives (#10)
+  useEffect(() => {
+    setRowCap(INITIAL_ROW_CAP);
+    setScrollTop(0);
+    if (resultsScrollRef.current) {
+      resultsScrollRef.current.scrollTop = 0;
+    }
+  }, [queryResult]);
+
+  // Track results container height for row virtualization (#10)
+  useEffect(() => {
+    const el = resultsScrollRef.current;
+    if (!el) return;
+    const updateHeight = () => setViewportHeight(el.clientHeight || 400);
+    updateHeight();
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(updateHeight);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+  }, [queryResult]);
+
+  const handleResultsScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    setScrollTop(e.currentTarget.scrollTop);
+  }, []);
+
+  const totalResultRows = queryResult?.length ?? 0;
+  const visibleRowCount = Math.min(totalResultRows, rowCap);
+  const virtualWindow = useMemo(
+    () =>
+      computeVirtualWindow(
+        visibleRowCount,
+        scrollTop,
+        viewportHeight,
+        RESULT_ROW_HEIGHT,
+        RESULT_OVERSCAN
+      ),
+    [visibleRowCount, scrollTop, viewportHeight]
+  );
+
+  const visibleRows = useMemo(() => {
+    if (!queryResult || visibleRowCount === 0) return [];
+    return queryResult.slice(virtualWindow.startIndex, virtualWindow.endIndex);
+  }, [queryResult, visibleRowCount, virtualWindow.startIndex, virtualWindow.endIndex]);
 
   // Memoize CodeMirror extensions so CodeMirror does not reconfigure on every keystroke (#9)
   const editorExtensions = useMemo(() => [sql({ schema: schemaInfo })], [schemaInfo]);
@@ -278,13 +333,37 @@ const SqlEditorTab = memo(function SqlEditorTab({
             Query Results
           </span>
           {queryResult && (
-            <span className="text-gray-500 font-mono text-[10px]">
-              Returned {queryResult.length} rows
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-gray-500 font-mono text-[10px]">
+                {totalResultRows > visibleRowCount
+                  ? `Showing ${visibleRowCount.toLocaleString()} of ${totalResultRows.toLocaleString()} rows`
+                  : `Returned ${totalResultRows.toLocaleString()} rows`}
+              </span>
+              {totalResultRows > visibleRowCount && (
+                <>
+                  <button
+                    onClick={() => setRowCap((prev) => prev + ROW_CAP_STEP)}
+                    className="px-2 py-0.5 bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 rounded text-[10px] font-semibold transition-all cursor-pointer"
+                  >
+                    Load +{Math.min(ROW_CAP_STEP, totalResultRows - visibleRowCount).toLocaleString()}
+                  </button>
+                  <button
+                    onClick={() => setRowCap(totalResultRows)}
+                    className="px-2 py-0.5 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 rounded text-[10px] font-semibold transition-all cursor-pointer"
+                  >
+                    Show All
+                  </button>
+                </>
+              )}
+            </div>
           )}
         </div>
 
-        <div className="flex-1 overflow-auto">
+        <div
+          ref={resultsScrollRef}
+          onScroll={handleResultsScroll}
+          className="flex-1 overflow-auto"
+        >
           {!queryResult ? (
             <div className="h-full flex flex-col items-center justify-center text-center p-4">
               <Terminal className="w-8 h-8 text-gray-600 mb-2" />
@@ -308,21 +387,34 @@ const SqlEditorTab = memo(function SqlEditorTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {queryResult.map((row, idx) => (
-                  <tr key={idx} className="hover:bg-white/[0.01]">
-                    {queryColumns.map((col) => (
-                      <td key={col} className="px-4 py-2.5 font-mono text-[11px] border-r border-white/5 whitespace-nowrap max-w-[240px] truncate">
-                        {row[col] === null ? (
-                          <span className="text-gray-700 italic">null</span>
-                        ) : typeof row[col] === "boolean" ? (
-                          row[col] ? "true" : "false"
-                        ) : (
-                          String(row[col])
-                        )}
-                      </td>
-                    ))}
+                {virtualWindow.topPadding > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={queryColumns.length} style={{ height: virtualWindow.topPadding, padding: 0, border: 0 }} />
                   </tr>
-                ))}
+                )}
+                {visibleRows.map((row, offsetIdx) => {
+                  const rowIndex = virtualWindow.startIndex + offsetIdx;
+                  return (
+                    <tr key={rowIndex} style={{ height: RESULT_ROW_HEIGHT }} className="hover:bg-white/[0.01]">
+                      {queryColumns.map((col) => (
+                        <td key={col} className="px-4 py-2 font-mono text-[11px] border-r border-white/5 whitespace-nowrap max-w-[240px] truncate">
+                          {row[col] === null ? (
+                            <span className="text-gray-700 italic">null</span>
+                          ) : typeof row[col] === "boolean" ? (
+                            row[col] ? "true" : "false"
+                          ) : (
+                            String(row[col])
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+                {virtualWindow.bottomPadding > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={queryColumns.length} style={{ height: virtualWindow.bottomPadding, padding: 0, border: 0 }} />
+                  </tr>
+                )}
               </tbody>
             </table>
           )}
