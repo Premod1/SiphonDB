@@ -63,11 +63,11 @@ export function useQueryManager(connectionId?: number, databaseName?: string) {
 
       if (connectionId) {
         historyResults = await db.select<HistoryItem[]>(
-          "SELECT * FROM query_history WHERE connection_id = ? AND database_name = ? ORDER BY executed_at DESC LIMIT 100",
+          "SELECT * FROM query_history WHERE connection_id = ? AND database_name IS ? ORDER BY executed_at DESC LIMIT 100",
           [connectionId, databaseName || null]
         );
         savedResults = await db.select<SavedQueryItem[]>(
-          "SELECT * FROM saved_queries WHERE connection_id = ? AND database_name = ? ORDER BY created_at DESC",
+          "SELECT * FROM saved_queries WHERE connection_id = ? AND database_name IS ? ORDER BY created_at DESC",
           [connectionId, databaseName || null]
         );
       } else {
@@ -121,7 +121,7 @@ export function useQueryManager(connectionId?: number, databaseName?: string) {
     try {
       const db = await getDb();
       if (connectionId) {
-        await db.execute("DELETE FROM query_history WHERE connection_id = ? AND database_name = ?", [
+        await db.execute("DELETE FROM query_history WHERE connection_id = ? AND database_name IS ?", [
           connectionId,
           databaseName || null,
         ]);
